@@ -1,6 +1,6 @@
 import { z } from "zod";
-import { enforceRateLimit, enforceUserRateLimit, fail, ok, parseJsonBody, readBodyCapped, requireVerifiedUser, zodMessage, tooLarge } from "@/lib/api";
-import { checkPrompt } from "@/lib/safety";
+import { enforceRateLimit, enforceUserRateLimit, errorResponse, fail, ok, parseJsonBody, readBodyCapped, requireVerifiedUser, zodMessage, tooLarge } from "@/lib/api";
+import { checkPrompt, moderationRefusalBudget } from "@/lib/safety";
 import { createMediaJob, deliveredVideoSeconds } from "@/lib/queue";
 import { getStorage } from "@/lib/storage";
 import { saveBase64Image } from "@/lib/store";
@@ -114,6 +114,33 @@ export async function POST(req: Request) {
     const range = getModel(body.model)?.durationSecRange;
     if (range && (body.duration < range.min || body.duration > range.max)) {
       return fail(new Error(`invalid-input: ${body.model} supports ${range.min}-${range.max}s videos`));
+    }
+
+    // The first frame is the one content the video lane delivers that used to
+    // have no gate at all (pass 72): there is no video output audit, the text
+    // filter never sees the pixels, and `saveBase64Image` only checks that the
+    // upload decodes to bytes. The worker now audits it before the billed
+    // create (scripts/worker.ts) and writes the shared `image-flagged:` marker
+    // on a refusal — so an account that keeps uploading refused frames is
+    // stopped here, BEFORE another storage write and another detector call, by
+    // the same refunded-refusal budget the image lanes use. The refusal marker
+    // it counts is the same one, which is the point: a refused frame and a
+    // refused generation are one abuse shape to the operator.
+    //
+    // After the extend branch: an extend job ignores `image`, and charging it a
+    // cooldown from an upload it does not use would be wrong.
+    if (body.image) {
+      const refusalBudget = await moderationRefusalBudget(userId);
+      if (!refusalBudget.ok) {
+        return errorResponse(
+          {
+            ok: false,
+            error:
+              "moderation-cooldown: too many recent generations were refused by the content audit — try again later",
+          },
+          { status: 429, headers: { "Retry-After": String(refusalBudget.retryAfterSec ?? 3600) } },
+        );
+      }
     }
 
     let refImageKey: string | undefined;

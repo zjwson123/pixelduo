@@ -53,11 +53,25 @@ describe("payment webhook refund handling", () => {
     // provider would retry until the failure streak disables the one endpoint
     // every customer's payment arrives on. (Pre-fix this was a 500, deliberately:
     // the code could not tell "not yet" from "never".)
+    //
+    // The persisted PaymentEvent is the one row this path writes (pass 72): it
+    // outlives the erased account, so the account-linked ids a provider session
+    // carries (checkout's metadata.userId) must not be stored with it.
+    const eventId = `evt-deleted-${Date.now()}`;
+    const erasedUserId = `user-erased-${Date.now()}`;
     const res = await webhookPOST(
-      webhookRequest({ eventId: `evt-deleted-${Date.now()}`, status: "refunded", orderId: "order-does-not-exist" }),
+      webhookRequest({
+        eventId,
+        status: "refunded",
+        orderId: "order-does-not-exist",
+        metadata: { userId: erasedUserId, orderId: "order-does-not-exist" },
+      }),
     );
     expect(res.status).toBe(200);
     expect((await res.json()).processed).toBe(true);
+    const event = await prisma.paymentEvent.findUniqueOrThrow({ where: { eventId } });
+    expect(event.rawJson).not.toContain(erasedUserId);
+    expect(event.rawJson).toContain("order-does-not-exist");
   });
 
   it("retries an unresolvable provider-id refund, then acks it and reports it", async () => {

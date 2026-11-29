@@ -480,6 +480,20 @@ export const MODERATION_REFUSAL_WINDOW_MS = 24 * 3600_000;
 export const MODERATION_REFUSAL_ERROR_PREFIX = "image-flagged:";
 export const MODERATION_REFUSAL_MESSAGE = `${MODERATION_REFUSAL_ERROR_PREFIX} moderation rejected the generated image`;
 /**
+ * The same refusal for the FIRST FRAME a caller supplies to the video lane
+ * (pass 72). The image lanes audit their OUTPUT; the video lane has no output
+ * audit at all (there is no video detector), so a supplied reference image is
+ * delivered as the clip's opening content with only the text filter in front of
+ * it — and the text filter never sees the pixels. The worker audits the frame
+ * before the billed create instead, and this is the marker it writes. It keeps
+ * the `image-flagged:` prefix on purpose: the route-side refusal budget
+ * (moderationRefusalBudget) and the client's "failed safety review, refunded"
+ * copy both key on it, and a refused frame is the same abuse shape as refused
+ * output. The wording says "reference image" because the job never produced
+ * anything; the customer should not read it as a flagged generation.
+ */
+export const MODERATION_REFERENCE_REFUSAL_MESSAGE = `${MODERATION_REFUSAL_ERROR_PREFIX} moderation rejected the reference image`;
+/**
  * The OTHER terminal refusal that follows a billed generation (pass 66): the
  * audit was configured but could not run, so the worker refuses delivery and
  * refunds in full. It is the same economics as a flagged output — provider

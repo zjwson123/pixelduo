@@ -78,8 +78,20 @@ export function requireB64(
 // offset is discoverable by a hostile gateway: echo the prompt back on a 4xx
 // with an emoji straddling 240.
 const ERR_TEXT_MAX = 240;
-function errText(value: string): string {
-  return sliceCodePoints(value, ERR_TEXT_MAX);
+// `value` is UNTRUSTED JSON, not a string (pass 72). Every call site reads it
+// off a provider response (`data.error?.message`, `data.message`), and the
+// cast at each site is a claim about the wire, not a fact about it: a provider
+// that puts a number or an object there made `sliceCodePoints` throw a
+// TypeError. In `pollSeedanceTask` the throw was caught two lines down as
+// `status: "unknown"`, which processVideoJob answers with schedulePoll — so a
+// permanently FAILED task kept polling for the rest of its 30-minute budget
+// (~180 requests) before the refund; in `createWanVideoTask` it escaped as a
+// transient error and re-POSTed a potentially billed create. Coercing here
+// keeps every caller's shape while making the error path unable to throw.
+function errText(value: unknown): string {
+  if (typeof value === "string") return sliceCodePoints(value, ERR_TEXT_MAX);
+  if (value === undefined || value === null) return "";
+  return sliceCodePoints(typeof value === "object" ? JSON.stringify(value) : String(value), ERR_TEXT_MAX);
 }
 
 async function readTextCapped(res: Response, maxBytes = MAX_PROVIDER_RESPONSE_BYTES): Promise<string> {
@@ -243,9 +255,15 @@ async function callWithKeys(
         continue;
       }
       throw err;
-    } catch (e) {
-      lastErr = e;
     } finally {
+      // No catch: ONLY a 401/403 rotates to the next credential (pass 72).
+      // This loop used to swallow its own `throw err` into `lastErr` and try
+      // the next key, so a 5xx, a timeout, an aborted body or an unparseable
+      // response re-POSTed the create with the next key — a second billed
+      // creation for a request the provider may already have accepted (and,
+      // with two keys configured, a way to spend both). Every call site passes
+      // one key today, which is the only reason this was latent; the contract
+      // the signature advertises (`keys: string[]`) now behaves as stated.
       clearTimeout(timer);
     }
   }
@@ -880,6 +898,18 @@ export async function saveRemoteVideo(url: string): Promise<string> {
   // broken provider response, and terminal so it is refunded immediately rather
   // than re-billed to maxAttempts.
   const sniffed = sniffContentType(buf);
+  // A container signature is not a video (pass 72). `looksLikeIsoBmffMedia`
+  // only compares bytes 4..8 against a box-type list, so an 8-byte
+  // `00 00 00 08 "ftyp"` passed both checks: the job completed, the caller was
+  // charged, and the gallery delivered a file no player opens — with no retry
+  // and no refund (the job had "succeeded"). Every real clip of even one frame
+  // is orders of magnitude larger than this floor, so a stub is classified
+  // exactly like the HTML/JSON shapes the container check already refuses
+  // (`not-a-video:` is in isPermanentProviderError, i.e. terminal + refunded).
+  const MIN_VIDEO_BYTES = 1024;
+  if (buf.length < MIN_VIDEO_BYTES) {
+    throw new Error(`not-a-video: the provider's video is only ${buf.length} bytes`);
+  }
   // `looksLikeIsoBmffMedia` tolerates the legal openers besides `ftyp` (moov,
   // mdat, styp…) that some encoders emit, so a real clip is not refunded for a
   // box-order quirk. Text/HTML/JSON cannot pass: their bytes 4..8 are not a box

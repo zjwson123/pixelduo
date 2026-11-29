@@ -1,6 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import { prisma, withDeadlockRetry } from "./prisma";
 import { ApiError } from "./api";
+import { ADMIN_TX_OPTIONS } from "./admin-guard";
 import { checkpointKeys, staleArtifactKeys } from "./queue";
 import { deleteObjectsBounded } from "./storage";
 
@@ -59,10 +60,15 @@ export async function collectUserArtifactKeys(
 // real error and treat a missing key as success, so a transient bucket fault
 // aborts the transaction BEFORE the rows are deleted and the customer can
 // retry. The transaction timeout is generous because the sweep is network I/O;
-// 60s covers a large library at the bounded concurrency of
-// deleteObjectsBounded, and a timeout rolls the row deletes back, leaving the
-// account intact (only objects already deleted are unrecoverable — the
-// unavoidable residue of any external side effect).
+// it and its pool wait are ADMIN_TX_OPTIONS (pass 72), the same budget every
+// admin mutation uses. An erasure holds ADMIN_GUARD_LOCK from its first
+// statement to commit, so a SECOND erasure (or an admin role/credits/delete
+// request) queues behind it: 60s/15s was shorter than the erasure it was
+// waiting for, so the documented wait became P2028 — a masked 500 plus a
+// captured incident on the one route whose promise is that the customer can
+// retry. A timeout still rolls the row deletes back, leaving the account intact
+// (only objects already deleted are unrecoverable — the unavoidable residue of
+// any external side effect).
 export interface ErasureSteps {
   // Take the row locks FIRST, in the order every writer uses (Order → Job →
   // CreditGrant → User), re-check the authorization while holding them, and run
@@ -136,7 +142,7 @@ export async function eraseUserArtifacts(
           "cannot-delete-storage: new files kept appearing while the account was erased — retry the request",
         );
       },
-      { timeout: 60_000, maxWait: 15_000 },
+      { ...ADMIN_TX_OPTIONS },
     ),
   );
 }

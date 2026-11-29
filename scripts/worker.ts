@@ -3,7 +3,7 @@ import { hostname } from "node:os";
 import { randomUUID } from "node:crypto";
 import { generateImages, laneCountFor, createVideoTask, pollVideoTask, saveRemoteVideo, mockImageProviderEnabled, type ProviderImage } from "../lib/providers";
 import { modelCost, videoCost } from "../lib/cost";
-import { analyzeAllImagesSequentially, moderationRequested, MODERATION_REFUSAL_MESSAGE, SAFETY_UNAVAILABLE_MESSAGE } from "../lib/safety";
+import { analyzeAllImagesSequentially, analyzeImage, moderationRequested, MODERATION_REFERENCE_REFUSAL_MESSAGE, MODERATION_REFUSAL_MESSAGE, SAFETY_UNAVAILABLE_MESSAGE } from "../lib/safety";
 import { getVisionConfig } from "../lib/keys";
 import { getStorage, newStorageKey } from "../lib/storage";
 import { cleanStaleConcatDirs, concatInputsWithinBudget, concatVideos } from "../lib/video-concat";
@@ -415,6 +415,44 @@ export async function processVideoJob(job: {
         if (!refBuf || refBuf.length === 0) {
           throw new Error("ref-image-missing: the reference image for this job is no longer in storage");
         }
+        // The supplied first frame is AUDITED here, before the billed create
+        // (pass 72). It was the one delivered content with no gate at all: the
+        // image lanes audit their output, the video lane has no output audit
+        // (no video detector exists), and the text filter never sees the
+        // pixels — so `POST /api/video {prompt:"a person dancing", image:
+        // <explicit frame>}` was billed, generated and delivered, with the
+        // frame as the clip's opening content. Ark's own input moderation is
+        // not a control this product can promise.
+        //
+        // analyzeImage is the same call the image lane's output gate makes, so
+        // the deployment's detector is unchanged (IMAGE_NSFW_ENDPOINT, else the
+        // vision gateway when IMAGE_MODERATION asks for an audit). Its three
+        // verdicts map exactly like the output gate's:
+        //   - checked + flagged  → terminal refusal, full refund (failJob
+        //     reclaims refImageKey with the rest of the attempt's objects);
+        //   - checked + clean    → proceed;
+        //   - unavailable        → the audit was REQUESTED and could not run.
+        //     Refusing is the same fail-closed rule the output gate follows:
+        //     delivering here would let anyone who can trip the detector get
+        //     unaudited media through, which on this lane is the only gate.
+        //     No audit requested (both settings off) is `checked:false` without
+        //     unavailable, and proceeds — the operator opted out explicitly.
+        //
+        // A retry re-runs this (phase 1 is the no-task path), costing one extra
+        // detector call only when a previous attempt failed before the create.
+        const audit = await analyzeImage(job.refImageKey);
+        if (audit.checked && audit.flagged) {
+          const msg = MODERATION_REFERENCE_REFUSAL_MESSAGE;
+          await failJob(job.id, msg, { terminal: true, worker: workerId });
+          console.warn(`[worker ${workerId}] job ${job.id}: ${msg}`);
+          return true;
+        }
+        if (audit.unavailable) {
+          const msg = SAFETY_UNAVAILABLE_MESSAGE;
+          await failJob(job.id, msg, { terminal: true, worker: workerId });
+          console.warn(`[worker ${workerId}] job ${job.id}: reference-image audit unavailable`);
+          return true;
+        }
         imageBase64 = refBuf.toString("base64");
       }
       let extendVideoUrl: string | undefined;
@@ -619,7 +657,14 @@ export async function processVideoJob(job: {
 }
 
 async function tick(workerId: string): Promise<boolean> {
-  const job = await claimNextJob(workerId);
+  // pollFirst: a due video poll outranks the image queue (pass 72). Strict
+  // queued-first ordering let any sustained image backlog starve every poll —
+  // and a video job's 30-minute budget runs from the moment its already-billed
+  // upstream task was created, so the job was failed and refunded after the
+  // provider produced the clip. A due poll is one cheap status call and
+  // re-arms its own lease, so preferring it cannot flood the queue; when no
+  // poll is due the queued lane runs exactly as before.
+  const job = await claimNextJob(workerId, { pollFirst: true });
   if (!job) return false;
   console.log(`[worker ${workerId}] job ${job.id} ${job.model} x${job.count} (${job.quality}) [${job.mediaType}]`);
 

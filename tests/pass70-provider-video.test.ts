@@ -29,12 +29,29 @@ const { saveRemoteVideo, requireB64 } = await import("../lib/providers");
 const { isPermanentProviderError } = await import("../lib/worker-errors");
 
 function isoBmff(brand: string): Buffer {
-  const b = Buffer.alloc(32);
+  // 1 KiB, not 32 bytes: pass 72 added a minimum-size floor to saveRemoteVideo
+  // (an 8-byte `ftyp` box is a signature, not a clip), and a fixture smaller
+  // than a real container would pin the floor's absence instead of the
+  // container check these tests are about.
+  const b = Buffer.alloc(1024);
   b.writeUInt32BE(24, 0);
   b.write("ftyp", 4, "latin1");
   b.write(brand, 8, "latin1");
   return b;
 }
+
+describe("pass 72 — a container signature alone is not a video", () => {
+  it("refuses an 8-byte ftyp stub instead of delivering a non-playable file", async () => {
+    const stub = Buffer.alloc(8);
+    stub.writeUInt32BE(8, 0);
+    stub.write("ftyp", 4, "latin1");
+    state.reply = stub;
+    puts.length = 0;
+    await expect(saveRemoteVideo("https://provider.example/v.mp4")).rejects.toThrow(/not-a-video/);
+    expect(puts).toHaveLength(0);
+    expect(isPermanentProviderError("not-a-video: the provider's video is only 8 bytes")).toBe(true);
+  });
+});
 
 describe("pass 70 — saveRemoteVideo refuses a non-video 200 body", () => {
   it("does not store or deliver an HTML error page", async () => {
@@ -57,7 +74,7 @@ describe("pass 70 — saveRemoteVideo refuses a non-video 200 body", () => {
   });
 
   it("accepts a legal non-ftyp opener (moov-first) rather than refunding a real clip", async () => {
-    const moov = Buffer.alloc(32);
+    const moov = Buffer.alloc(1024);
     moov.writeUInt32BE(24, 0);
     moov.write("moov", 4, "latin1");
     state.reply = moov;
@@ -68,7 +85,7 @@ describe("pass 70 — saveRemoteVideo refuses a non-video 200 body", () => {
   });
 
   it("stores a WebM segment as video/webm", async () => {
-    const webm = Buffer.alloc(32);
+    const webm = Buffer.alloc(1024);
     webm.set([0x1a, 0x45, 0xdf, 0xa3], 0); // EBML header
     state.reply = webm;
     puts.length = 0;

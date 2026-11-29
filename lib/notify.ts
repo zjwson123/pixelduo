@@ -86,7 +86,14 @@ export function buildWebhookText(input: NotifyInput): string {
   // to the line without any control character. JSON quoting marks the whole
   // value as one string, and escapes the quote character too.
   const page = input.page ? JSON.stringify(singleLine(input.page)) : null;
-  const context = [who, input.plan ? `plan ${input.plan}` : null, page ? `from ${page}` : null, input.locale]
+  // `plan` was the last context field interpolated RAW (pass 72). It is a
+  // closed catalog id today, so nothing can be forged through it — but it is
+  // the same line-forgery shape the page value was hardened against (a value
+  // containing " · " appends fields to the machine-generated line; a line
+  // separator starts a new one), and a promo/custom plan name one day makes it
+  // caller-shaped. Quoting it costs nothing and removes the exception.
+  const plan = input.plan ? JSON.stringify(singleLine(input.plan)) : null;
+  const context = [who, plan ? `plan ${plan}` : null, page ? `from ${page}` : null, input.locale]
     .filter(Boolean)
     .join(" · ");
   // Webhooks truncate around 4KB; the message is already capped at 2000 chars by

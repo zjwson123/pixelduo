@@ -1,4 +1,4 @@
-import { Prisma } from "@prisma/client";
+import { Prisma, type Job } from "@prisma/client";
 import { prisma } from "./prisma";
 import { estimateGenerationCost, estimateModelCost, type ModelId, type Quality } from "./cost";
 import { addCreditsTx, spendCreditsTx, refundCreditsTx, dbNow, resolveRolloverCycleOrders, type SpendConsumption } from "./ledger";
@@ -294,7 +294,35 @@ export const POLL_INTERVAL_MS = 10_000;
 // recoverStuckJobs' 10-minute polling cutoff.
 export const POLL_LEASE_MS = 9 * 60_000;
 
-export async function claimNextJob(worker: string) {
+export interface ClaimNextJobOptions {
+  /**
+   * Try the POLLING lane before the QUEUED lane (pass 72).
+   *
+   * The lanes were strictly ordered — queued first, polling only when no
+   * queued job is due — and any sustained image backlog therefore starved
+   * every video poll. The video lane's budget is measured from the moment its
+   * (already billed) upstream task was created, so a job that spends that
+   * budget waiting for a turn is failed and REFUNDED after the provider
+   * produced the clip: the customer gets nothing, the operator paid for it,
+   * and one account resubmitting images can hold the queue full indefinitely.
+   * The recovery sweep requeues a poll-starved job after ten minutes, but it
+   * lands back in the same queued lane, so the cycle repeats until the budget
+   * runs out.
+   *
+   * A due poll is cheap (one provider status call, seconds) and
+   * self-throttling: claiming one re-arms the lease, so the same job is not
+   * due again for POLL_INTERVAL_MS. Preferring it cannot flood the queue, and
+   * the queued lane still runs on every tick where no poll is due.
+   *
+   * Default false keeps the historical order for callers that are not the
+   * worker loop (operator scripts, tests that pin lane-specific behaviour —
+   * several claim a specific job out of a shared test database). The deployed
+   * worker passes true; see tick() in scripts/worker.ts.
+   */
+  pollFirst?: boolean;
+}
+
+export async function claimNextJob(worker: string, opts: ClaimNextJobOptions = {}) {
   // The DATABASE's clock, not this process's. Every nextAttemptAt this
   // predicate compares against was written by whichever worker last touched
   // the job — failJob's backoff park, setJobPolling's first poll delay,
@@ -308,6 +336,14 @@ export async function claimNextJob(worker: string) {
   // and compared against SQL now().
   const now = await dbNow(prisma);
   const due = { OR: [{ nextAttemptAt: null }, { nextAttemptAt: { lte: now } }] };
+
+  // Fair scheduling (pass 72): a due poll goes first when the caller asks for
+  // it. See ClaimNextJobOptions.pollFirst for why the queued lane must not be
+  // able to starve a billed video task to its refund.
+  if (opts.pollFirst) {
+    const polled = await claimPollLane(worker, now, due);
+    if (polled) return polled;
+  }
 
   // 1. Fresh/retried jobs (queued → running, atomic via status CAS). The CAS
   //    carries `due` as well as the status: `failJob` parks a retry back in
@@ -340,18 +376,30 @@ export async function claimNextJob(worker: string) {
     if (res === 1) return prisma.job.findUnique({ where: { id: candidate.id } });
   }
 
-  // 2. Async (video) tasks due for a poll. Status stays "polling"; the CAS
-  //    also matches on nextAttemptAt so only one worker wins the poll slot —
-  //    and holds it for POLL_LEASE_MS, i.e. for as long as phase 2 can take.
+  // 2. Async (video) tasks due for a poll — the second lane for callers that
+  //    did not ask for fair scheduling (see pollFirst above).
+  if (opts.pollFirst) return null;
+  return claimPollLane(worker, now, due);
+}
+
+// Lane 2, extracted so either order can call it (pass 72). Status stays
+// "polling"; the CAS also matches on nextAttemptAt so only one worker wins the
+// poll slot — and holds it for POLL_LEASE_MS, i.e. for as long as phase 2 can
+// take.
+async function claimPollLane(
+  worker: string,
+  now: Date,
+  due: Prisma.JobWhereInput,
+): Promise<Job | null> {
   for (let attempt = 0; attempt < 5; attempt++) {
     const candidate = await prisma.job.findFirst({
       where: { status: "polling", ...due },
       orderBy: { nextAttemptAt: "asc" },
     });
     if (!candidate) return null;
-    // heartbeatAt and the lease are both the database's clock (see above): the
-    // lease is re-read by whichever worker claims the next poll, and by this
-    // predicate.
+    // heartbeatAt and the lease are both the database's clock (see
+    // claimNextJob): the lease is re-read by whichever worker claims the next
+    // poll, and by this predicate.
     const res = await prisma.$executeRaw(Prisma.sql`
       UPDATE "Job"
          SET worker = ${worker}, "heartbeatAt" = now(),

@@ -98,7 +98,17 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
       return fail(new Error("image-not-found"));
     }
     const reader = streamed.stream.getReader();
-    const first = await reader.read();
+    // The first chunk is pulled here, BEFORE createGuardedBody takes ownership
+    // of the reader (pass 72). If that read faults, the route-level catch
+    // released the slot but never cancelled the reader, so the storage handle
+    // (an S3 socket or a local fd) sat until GC — a stolen admin session could
+    // repeat it against an object that errors on first read. Cancelling here
+    // hands the handle back on the failure path, exactly as the guarded body
+    // does on its own error/timeout paths.
+    const first = await reader.read().catch(async (e) => {
+      await reader.cancel().catch(() => undefined);
+      throw e;
+    });
     const head = first.done ? new Uint8Array(0) : first.value!;
     const body = createGuardedBody(reader, head, acquired);
     return new NextResponse(body, {
@@ -144,36 +154,35 @@ export async function DELETE(_req: Request, { params }: { params: Promise<{ id: 
     // re-run could find it — the row was already gone. fail() reports it and
     // the row survives, so the admin can retry.
     //
-    // Authority is re-proven immediately before the irreversible half (pass
-    // 62): the gate at the top of the request can be superseded while the
-    // lookup above runs, and a blob delete cannot be rolled back by the
-    // transaction-based re-check the other admin writes use.
-    await assertAdminActorTx(prisma, actor);
-    await getStorage().delete(image.url);
+    // Authority and the blob delete share ONE transaction (pass 72). The
+    // pass-62 check passed the bare client, and `claimNextJob`'s sibling
+    // pattern does not apply here: assertAdminActorTx's FOR KEY SHARE ends with
+    // Prisma's implicit transaction, so an erasure of this operator that was
+    // already holding its User row FOR UPDATE stayed invisible under READ
+    // COMMITTED. The read passed, the blob was deleted, and the row delete then
+    // blocked and found no actor — rolled back — leaving the OWNER's row
+    // pointing at nothing while the only person who could re-run the takedown
+    // was gone. Holding the row lock across the storage round trip serializes
+    // the two: the erasure either commits first (no actor → nothing deleted) or
+    // waits while the takedown commits both halves.
+    //
     // The row delete is a CAS on the id, not `delete()` (pass 38). The read
     // above and the storage round trip between it and the delete leave a wide
     // window: two concurrent takedowns (a double-clicked console button, two
     // tabs) both pass the check, and the loser's `delete()` raises P2025 —
     // whose message starts with "Invalid `prisma…`" so no expectedStatus
     // branch matches it — a masked 500 plus a captured incident for an action
-    // that in fact succeeded. The three siblings this pass compared against
-    // (admin/feedback/[id], admin/users/[id], gallery DELETE) all use a
-    // predicate-carrying deleteMany for exactly this; probed, the pre-fix
-    // shape answered 200-then-500 on 6 of 6 rounds.
+    // that in fact succeeded. A predicate-carrying deleteMany answers the loser
+    // with the sibling routes' 404 instead. The storage driver treats a missing
+    // key as success, so the loser's delete of the already-gone blob is a no-op.
     //
-    // The commit-time re-check is in the SAME transaction as the row delete
-    // (pass 63): the pass-62 check above runs before the storage round trip,
-    // and an erasure/revocation of this operator that commits during that
-    // round trip would otherwise still let the takedown be recorded under an
-    // actor who was no longer authorized. The blob is already gone by then;
-    // the row is what carries the operator's name, and it now rolls back so a
-    // still-authorized operator can re-run the takedown.
-    // Same wait as the role/credits routes (pass 66): the re-proof blocks on a
-    // User row that an in-flight erasure of the ACTOR may hold for up to 60s.
-    // Prisma's 5s default turned that documented wait into P2028 — a masked 500
+    // ADMIN_TX_OPTIONS, not Prisma's defaults (pass 66): the re-proof blocks on
+    // a User row that an in-flight erasure of the ACTOR may hold for up to 60s,
+    // and a 5s default turned that documented wait into P2028 — a masked 500
     // and an incident — after the blob had already been deleted.
     const gone = await prisma.$transaction(async (tx) => {
       await assertAdminActorTx(tx, actor);
+      await getStorage().delete(image.url);
       return tx.image.deleteMany({ where: { id: image.id } });
     }, ADMIN_TX_OPTIONS);
     if (gone.count === 0) return fail(new Error("image-not-found"));

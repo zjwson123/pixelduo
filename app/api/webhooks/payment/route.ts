@@ -213,7 +213,16 @@ export async function POST(req: Request) {
             eventId: event.eventId,
             orderId: order?.id ?? event.orderId ?? null,
             // Persist only PII-redacted payloads (GDPR/PIPL).
-            rawJson: JSON.stringify(sanitizeWebhookPayload(event.raw)),
+            //
+            // An event with no Order is the one shape erasure cannot reach
+            // (pass 72): this row is written after the account's Order rows are
+            // gone, so the per-account cleanup can never match it again, and
+            // the provider session's metadata.userId / customerId would be the
+            // only lasting pointer to the erased person. Redact those keys for
+            // such events; the order/provider ids and amounts stay auditable.
+            rawJson: JSON.stringify(
+              sanitizeWebhookPayload(event.raw, { redactAccountRefs: !order }),
+            ),
           },
         });
       } catch (e) {

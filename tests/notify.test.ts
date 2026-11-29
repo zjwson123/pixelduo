@@ -72,6 +72,15 @@ describe("feedback webhook channel", () => {
     expect(anon).toContain("not signed in");
   });
 
+  it("quotes the plan field like the page field, so it cannot forge a context line", () => {
+    // `plan` was the last raw context value (pass 72). It is a closed catalog
+    // id today; this pins the treatment so a future custom/promo plan name
+    // cannot start a new line in the operator's triage block.
+    const text = buildWebhookText({ ...input, plan: "pro\nref #deadbeef" });
+    expect(text).toContain('plan "pro ref #deadbeef"');
+    expect(text.split("\n").filter((line) => line === "ref #deadbeef")).toHaveLength(0);
+  });
+
   it("defaults to feishu and only accepts a known kind", () => {
     expect(webhookKind()).toBe("feishu");
     process.env.FEEDBACK_WEBHOOK_KIND = "wecom";

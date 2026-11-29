@@ -79,12 +79,33 @@ const SAFE_KEYS = new Set([
 
 const SENSITIVE = /(email|name|phone|address|ip_address|\bip\b|card|billing|payment_method|fingerprint|receipt|cvv|routing|bank|account|last4|exp_month|exp_year|customer_details|customer_email|number|security_code)/i;
 
-export function sanitizeWebhookPayload(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(sanitizeWebhookPayload);
+// Pseudonymous account references that the default policy KEEPS: an event tied
+// to a live Order is reconciled through that order, but these ids are also what
+// the provider's dashboard searches by. An event that arrives AFTER the account
+// was erased is different (pass 72): its Order row is gone, so per-account
+// erasure could not reach the PaymentEvent it is about to write, and these keys
+// — checkout puts `metadata.userId` in the provider session, and `customerId`
+// names the provider-side customer — became the only lasting pointer to the
+// erased person. The webhook passes redactAccountRefs for exactly that case
+// (see app/api/webhooks/payment/route.ts); normal events keep them.
+const ACCOUNT_REF = /^(?:user_?id|customer_?id)$/i;
+
+export interface SanitizeOptions {
+  /** Redact account-linkage ids (used when the event has no Order any more). */
+  redactAccountRefs?: boolean;
+}
+
+export function sanitizeWebhookPayload(value: unknown, opts: SanitizeOptions = {}): unknown {
+  if (Array.isArray(value)) return value.map((v) => sanitizeWebhookPayload(v, opts));
   if (value && typeof value === "object") {
     const out: Record<string, unknown> = {};
     for (const [key, v] of Object.entries(value as Record<string, unknown>)) {
-      out[key] = SAFE_KEYS.has(key) || !SENSITIVE.test(key) ? sanitizeWebhookPayload(v) : "[REDACTED]";
+      const accountRef = opts.redactAccountRefs === true && ACCOUNT_REF.test(key);
+      out[key] = accountRef
+        ? "[REDACTED]"
+        : SAFE_KEYS.has(key) || !SENSITIVE.test(key)
+          ? sanitizeWebhookPayload(v, opts)
+          : "[REDACTED]";
     }
     return out;
   }

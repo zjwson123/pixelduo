@@ -21,7 +21,8 @@ export const ADMIN_GUARD_LOCK = 987_654_321;
 
 // Transactions that may wait on ADMIN_GUARD_LOCK (or on the User row an erasure
 // holds) must outlive the erasure that owns it: eraseUserArtifacts keeps the
-// lock for up to 60s across its bounded storage sweep (`timeout: 60_000`). The
+// lock across its bounded storage sweep, and since pass 72 it uses THIS budget
+// (`timeout: 70_000`, the ceiling the old comment assumed erasure had). The
 // role route and scripts/promote-admin.ts used Prisma's defaults (2s maxWait /
 // 5s timeout), so an ordinary role change or the documented admin-recovery
 // script issued while an account deletion was in flight aborted with P2028 —
