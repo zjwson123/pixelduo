@@ -127,7 +127,16 @@ export async function processImageJob(job: {
     // deleted object back (isPermanentProviderError).
     let imageBase64: string | undefined;
     let imageBase64List: string[] | undefined;
-    if (job.refImageKey) {
+    // Only when there is something left to generate (pass 73). A retried job
+    // whose checkpoint already holds the whole batch needs no reference image —
+    // the provider is not called again (see `generated` below) — but this read
+    // ran unconditionally and threw `ref-image-missing`, which
+    // lib/worker-errors.ts classifies as PERMANENT. A transient bucket fault
+    // (or an operator cleanup of an object the delivery no longer needs) then
+    // turned a fully paid, fully checkpointed batch into a terminal failure:
+    // refund, and failJob reclaims every checkpointed key. Skipping the read
+    // when `remaining === 0` keeps the delivered work deliverable.
+    if (job.refImageKey && remaining > 0) {
       const refBuf = await getStorage().get(job.refImageKey);
       // `length === 0` is "the reference is unusable", not "there is none":
       // a zero-byte object is truthy, so an undecodable upload used to reach

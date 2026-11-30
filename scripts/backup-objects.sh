@@ -166,6 +166,19 @@ docker run --rm \
       done
       printf "%s" "$_o"
     }
+    # The failure line below must be readable AND must never print userinfo.
+    # This masker lives INSIDE the single-quoted container script (pass 73):
+    # the host-side endpoint_for_display is not in scope here, so the pre-fix
+    # message ran a command that does not exist and printed "got " with a
+    # "not found" line instead of the endpoint — a diagnostic that stopped
+    # diagnosing. The host copy stays for restore-objects.sh, which calls it
+    # outside the container.
+    disp() {
+      case "$1" in
+        *://*@*) printf "%s" "${1%%://*}://...@${1#*@}" ;;
+        *) printf "%s" "$1" ;;
+      esac
+    }
     setup_src() {
       case "$SRC_ENDPOINT" in *://*) ;; *) return 1 ;; esac
       _scheme="${SRC_ENDPOINT%%://*}"
@@ -183,7 +196,7 @@ docker run --rm \
     # Never silent: a wrong endpoint used to be swallowed by the redirection and
     # surface only as an empty-snapshot failure (pass 56).
     if ! setup_src; then
-      echo "[backup-objects] FAILED: BACKUP_S3_ENDPOINT needs a scheme (http://host:port) — got $(endpoint_for_display "$SRC_ENDPOINT")" >&2
+      echo "[backup-objects] FAILED: BACKUP_S3_ENDPOINT needs a scheme (http://host:port) — got $(disp "$SRC_ENDPOINT")" >&2
       exit 1
     fi
     STAMP=$(date +%Y%m%d-%H%M%S)

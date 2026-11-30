@@ -221,7 +221,7 @@ RUN --mount=type=bind,source=.,target=/ctx \
       docs tests e2e designs data backups public perf \
       ./*.md docker-compose*.yml Caddyfile Dockerfile \
       .github .npmrc .gitignore .dockerignore \
-      .vscode .idea .claude .cursor *.swp \
+      .vscode .idea .claude .cursor .zcode *.swp \
       *.db *.db-journal prisma/*.db prisma/*.db-journal \
       ./*.tsbuildinfo \
       app components next.config.mjs proxy.ts instrumentation.ts instrumentation-client.ts \

@@ -18,6 +18,12 @@ research/darktest/
 data/
 backups/
 public/generated/
+# Project-level agent state (pass 73): the harness this repository is developed
+# with writes session transcripts and tool output here verbatim, which is the
+# one file class most likely to contain a pasted credential. The image filters
+# name it too (.dockerignore + the worker prune), so it neither ships nor is
+# committed by an accidental `git add -A`.
+.zcode/
 *.log
 .vscode/
 .idea/

@@ -67,8 +67,15 @@ perf
 # whatever is in the context (the bind-mount cp), so both filters must name
 # them — this file keeps them out of the context, the Dockerfile's prune list
 # names them for any path that bypasses this file.
+#
+# `.zcode` joined the list in pass 73: it is the project-level state directory
+# of the agent harness this repository is developed with, and it holds session
+# transcripts and tool output verbatim — the same class of file as
+# `.claude/settings.local.json`, i.e. the one most likely to contain a pasted
+# credential.
 .vscode
 .idea
 .claude
 .cursor
+.zcode
 *.swp

@@ -330,13 +330,14 @@ docker run --rm --entrypoint sh pd-ci-worker -c '
   # The editor state a build host may carry (pass 31): gitignored, so invisible
   # to every "is it in the repo" check, and previously named by neither
   # .dockerignore nor this prune — .vscode/settings.json and .idea/workspace.xml
-  # routinely hold pasted tokens and private hostnames. All five names are here
-  # (pass 33): the three the pass-31 gate did not assert could be dropped from
-  # both lists with every gate green.
+  # routinely hold pasted tokens and private hostnames. All six names are here
+  # (pass 33; .zcode added in pass 73): the names the pass-31 gate did not assert
+  # could be dropped from both lists with every gate green.
   test ! -e /app/.vscode
   test ! -e /app/.idea
   test ! -e /app/.claude
   test ! -e /app/.cursor
+  test ! -e /app/.zcode
   for f in /app/*.swp; do if [ -e "$f" ]; then echo "editor swap file in image: $f"; exit 1; fi; done
   for f in /app/.env /app/.env.local /app/.env.production; do
     if [ -e "$f" ]; then echo "dotenv in image: $f"; exit 1; fi

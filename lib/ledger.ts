@@ -293,7 +293,7 @@ export async function cycleUsageTx(
   // not (a correction, or a test rewinding planRenewsAt to model a lapsed
   // cycle) — without it that state would measure as "no cycle at all" and the
   // callers that rely on it would silently stop granting carryover.
-  const ended = await tx.creditGrant.findFirst({
+  const endedNewest = await tx.creditGrant.findFirst({
     where: { userId, source: "SUBSCRIPTION", expiresAt: { lte: now } },
     // Order by the CYCLE BOUNDARY, not by createdAt (pass 39). createdAt is
     // DEFAULT CURRENT_TIMESTAMP — the writing transaction's BEGIN time, which
@@ -305,6 +305,53 @@ export async function cycleUsageTx(
     orderBy: [{ expiresAt: { sort: "desc", nulls: "last" } }, { id: "desc" }],
     select: grantSelect,
   });
+  // Two SUBSCRIPTION grants can share one boundary (pass 73), and the tiebreak
+  // above then picks by cuid — an opaque, effectively random order. The shape
+  // is ordinary customer behaviour: a plan upgrade bought mid-cycle whose base
+  // is the current cycle end, refunded, after which a DIFFERENT plan bought on
+  // the same remaining cycle lands on the same expiresAt. The refunded order's
+  // grant keeps its row (remaining 0), so a tie can pair a dead grant with the
+  // one the customer actually paid for. If the dead one wins, `granted` is its
+  // amount and the refunded-order rule below sets revoked = granted, i.e. the
+  // paid cycle's 30% carryover is silently ZERO — decided by a random id.
+  //
+  // The cycle that "just ended" is the one that was paid for, so when the
+  // newest ended grant's funding order is not paid, look for a grant at the
+  // SAME boundary whose order still is and measure that instead. Only an
+  // override of a non-paid pick is attempted: with two PAID grants at one
+  // boundary (a double purchase) the historical id tiebreak is kept, and with
+  // no paid sibling the refunded/legacy pick stays — revoked = granted is then
+  // the correct answer for a cycle nobody paid for.
+  let ended = endedNewest;
+  if (endedNewest?.refId) {
+    const fundingOrder = await tx.order.findUnique({
+      where: { id: endedNewest.refId },
+      select: { status: true },
+    });
+    if (fundingOrder?.status !== "paid" && endedNewest.expiresAt) {
+      // One join, not a list-then-check: how many grants share the boundary is
+      // bounded by how many paid-then-refunded orders the account made, which
+      // is money the customer actually spent — but the query costs the same at
+      // any count, so no arbitrary `take` decides the answer.
+      const paidSibling = await tx.$queryRaw<
+        Array<{ id: string; amount: number; refId: string | null; createdAt: Date; expiresAt: Date | null }>
+      >(Prisma.sql`
+        SELECT g.id, g.amount, g."refId", g."createdAt", g."expiresAt"
+          FROM "CreditGrant" g
+          JOIN "Order" o ON o.id = g."refId"
+         WHERE g."userId" = ${userId}
+           AND g.source = 'SUBSCRIPTION'
+           AND g."refType" = 'order'
+           AND g."expiresAt" = ${endedNewest.expiresAt}
+           AND g.id <> ${endedNewest.id}
+           AND o.status = 'paid'
+           AND o.kind = 'plan'
+         ORDER BY g.id DESC
+         LIMIT 1
+      `);
+      if (paidSibling[0]) ended = paidSibling[0];
+    }
+  }
   const funding =
     ended ??
     (cycleAnchor.getTime() <= now.getTime()
@@ -745,17 +792,41 @@ export async function refundCreditsTx(
   //
   // Whether a grant is expired is decided by the DATABASE's clock, in this
   // statement — not by `Date.now()` in the application. Spending
-  // (spendCreditsTx) and sweeping (lib/expiry.ts) both compare against `now()`,
-  // so the app-clock version put one judgement on a different timeline: a grant
-  // whose deadline falls inside the app↔database skew was expired for one side
-  // and live for the other, and the mismatch was invisible because on a single
-  // host the two clocks are the same machine. Where they are not (the app runs
-  // in a container, Postgres on another host, NTP correcting either), the
-  // refund would either restore credits into a grant the sweep then zeroes out
-  // from under it — the user is refunded and the balance still drops — or hand
-  // back a grant the spend path already refuses. `now()` is the transaction
-  // timestamp, i.e. exactly what the sweep compares against.
+  // (spendCreditsTx) and sweeping (lib/expiry.ts) both compare against the
+  // database clock, so the app-clock version put one judgement on a different
+  // timeline: a grant whose deadline falls inside the app↔database skew was
+  // expired for one side and live for the other, and the mismatch was invisible
+  // because on a single host the two clocks are the same machine. Where they
+  // are not (the app runs in a container, Postgres on another host, NTP
+  // correcting either), the refund would either restore credits into a grant
+  // the sweep then zeroes out from under it — the user is refunded and the
+  // balance still drops — or hand back a grant the spend path already refuses.
+  //
+  // The instant is the DATABASE's, and it must be read AFTER the wait (pass 73).
+  // Both `now()` and `clock_timestamp()` are the database clock, but `now()` is
+  // the TRANSACTION's start time, and this path is exactly the one that waits:
+  // the lock below blocks behind the expiry sweep (or a spend) holding the
+  // grant. A refund whose transaction began a second before a pack's deadline,
+  // then waited on that lock past it, judged the row on the PRE-wait instant —
+  // restored credits into a grant the sweep had already declared dead, and the
+  // next sweep took them back (a second deletion of a refund the customer was
+  // owed).
+  //
+  // Swapping in clock_timestamp() alone is NOT enough, and the test that pins
+  // this (tests/pass73-hardening) proved it: in a `SELECT … FOR UPDATE` the
+  // target list is evaluated by the scan node BEFORE the LockRows node waits,
+  // so a volatile timestamp is still the pre-wait instant. The verdict needs
+  // its own statement, issued after the lock has been granted: the first
+  // statement only takes the locks, the second (a fresh READ COMMITTED
+  // snapshot) computes expiry at its own start, which is post-wait.
   const graceSec = REFUND_REPLACEMENT_GRACE_MS / 1000;
+  const grantIds = Prisma.join(consumption.map((c) => c.grantId));
+  await tx.$queryRaw(
+    Prisma.sql`SELECT id FROM "CreditGrant"
+      WHERE id IN (${grantIds})
+      ${GRANT_LOCK_ORDER}
+      FOR UPDATE`,
+  );
   const rows = await tx.$queryRaw<
     Array<{
       id: string;
@@ -771,15 +842,13 @@ export async function refundCreditsTx(
     }>
   >(
     Prisma.sql`SELECT id, "expiresAt", "refType", "refId", "cycleOrderId", source, amount, remaining,
-        ("expiresAt" IS NOT NULL AND "expiresAt" <= now()) AS expired,
+        ("expiresAt" IS NOT NULL AND "expiresAt" <= clock_timestamp()) AS expired,
         -- A dead grant with no deadline (expiresAt IS NULL) is never past its
         -- grace: the replacement arithmetic falls back to the current time for
         -- that case, i.e. now + grace, which is always in the future.
-        ("expiresAt" IS NOT NULL AND "expiresAt" + make_interval(secs => ${graceSec}) <= now()) AS "graceExpired"
+        ("expiresAt" IS NOT NULL AND "expiresAt" + make_interval(secs => ${graceSec}) <= clock_timestamp()) AS "graceExpired"
       FROM "CreditGrant"
-      WHERE id IN (${Prisma.join(consumption.map((c) => c.grantId))})
-      ${GRANT_LOCK_ORDER}
-      FOR UPDATE`,
+      WHERE id IN (${grantIds})`,
   );
   // A carryover belongs to TWO orders: the one it was measured from (refId)
   // and the renewal whose cycle it is spent in (cycleOrderId / the legacy

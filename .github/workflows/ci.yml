@@ -486,7 +486,7 @@ jobs:
             test ! -e /app/.env.example
             # The editor state a build host may carry (pass 31): gitignored, so
             # invisible to any "is it in the repo" check, and previously named by
-            # neither .dockerignore nor this prune. All FIVE names the two lists
+            # neither .dockerignore nor this prune. All SIX names the two lists
             # carry are asserted (pass 33): only .vscode/.idea were, so dropping
             # .claude/.cursor/*.swp from both lists shipped
             # .claude/settings.local.json — the file class the Dockerfile prune
@@ -501,6 +501,7 @@ jobs:
             test ! -e /app/.idea
             test ! -e /app/.claude
             test ! -e /app/.cursor
+            test ! -e /app/.zcode
             for f in /app/*.swp; do if [ -e "$f" ]; then echo "editor swap file in image: $f"; exit 1; fi; done
             for f in /app/.env /app/.env.local /app/.env.production /app/prisma/.env /app/prisma/.env.local /app/prisma/.env.production; do
               if [ -e "$f" ]; then echo "dotenv in image: $f"; exit 1; fi

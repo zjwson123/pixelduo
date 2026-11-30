@@ -1,15 +1,21 @@
 import { Prisma } from "@prisma/client";
 import { ADMIN_GUARD_LOCK, assertAdminActorTx, assertAnotherAdminRemains, requireAdminSession } from "@/lib/admin";
-import { ok, fail, enforceUserRateLimit, refuseNul } from "@/lib/api";
+import { ok, fail, enforceUserRateLimit, refuseCrossSiteRequest, refuseNul } from "@/lib/api";
 import { prisma } from "@/lib/prisma";
 import { GRANT_LOCK_ORDER } from "@/lib/ledger";
 import { eraseUserArtifacts, scrubOperatorReferencesTx } from "@/lib/erasure";
 import { captureError } from "@/lib/observability";
 
 // Full account removal (GDPR-style) including stored images + orphan rows.
-export async function DELETE(_req: Request, { params }: { params: Promise<{ id: string }> }) {
+export async function DELETE(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   try {
+    // The shape check every body-less mutating route carries since pass 45
+    // (pass 73). An HTML form cannot send DELETE and a cross-origin fetch DELETE
+    // is preflight-blocked (this app grants no ACAO), so this is defense in
+    // depth rather than a live hole — but it makes the rule uniform with the
+    // five body-less POSTs, and it runs before any credential or limiter work.
+    refuseCrossSiteRequest(req);
     // %00 → U+0000 → SQLSTATE 22021 → masked 500 + captured incident; the
     // sibling leg of pass 25's body/query NUL guards.
     refuseNul(id);

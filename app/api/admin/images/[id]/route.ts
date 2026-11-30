@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { ADMIN_TX_OPTIONS, assertAdminActorTx, requireAdmin, requireAdminSession } from "@/lib/admin";
-import { ok, fail, enforceUserRateLimit, refuseNul, errorResponse } from "@/lib/api";
+import { ok, fail, enforceUserRateLimit, refuseCrossSiteRequest, refuseNul, errorResponse } from "@/lib/api";
 import { prisma } from "@/lib/prisma";
 import { getStorage } from "@/lib/storage";
 import { contentTypeFromKey, sniffContentType } from "@/lib/media-type";
@@ -129,9 +129,14 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
 
 // Remove a generated image (moderation / ToS removal). Delivered content is
 // not refunded — credit refunds are handled separately via user credits.
-export async function DELETE(_req: Request, { params }: { params: Promise<{ id: string }> }) {
+export async function DELETE(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   try {
+    // Same browser-CSRF shape check as the pass-45 POSTs (pass 73). A
+    // cross-origin fetch DELETE is preflight-blocked today (no ACAO is granted),
+    // so this is defense in depth rather than a live hole — it closes the shape
+    // the pass-45 rule covers and runs before any credential or limiter work.
+    refuseCrossSiteRequest(req);
     // %00 → U+0000 → SQLSTATE 22021 → masked 500 + captured incident; the
     // sibling leg of pass 25's body/query NUL guards.
     refuseNul(id);
@@ -183,7 +188,19 @@ export async function DELETE(_req: Request, { params }: { params: Promise<{ id: 
     const gone = await prisma.$transaction(async (tx) => {
       await assertAdminActorTx(tx, actor);
       await getStorage().delete(image.url);
-      return tx.image.deleteMany({ where: { id: image.id } });
+      const deleted = await tx.image.deleteMany({ where: { id: image.id } });
+      // AFTER the write, not only before it (pass 73). lib/admin.ts states the
+      // contract: a re-proof is meaningful at the END of the transaction,
+      // because the lock it takes (FOR KEY SHARE) does not conflict with the
+      // FOR NO KEY UPDATE a role change or a sessionVersion bump takes on the
+      // actor's row. So a demotion, an erasure-adjacent revoke or a
+      // reset-password committing during the storage round trip (seconds for
+      // S3) was invisible to the pre-write read and the takedown committed
+      // anyway. Every sibling admin mutation already re-proves here
+      // (users/[id], role, credits, feedback/[id]); this was the one that only
+      // guarded the start.
+      await assertAdminActorTx(tx, actor);
+      return deleted;
     }, ADMIN_TX_OPTIONS);
     if (gone.count === 0) return fail(new Error("image-not-found"));
     return ok({ deleted: true });

@@ -334,7 +334,17 @@ export async function GET(req: Request, { params }: { params: Promise<{ key: str
       }
     }
     reader = obj.stream.getReader();
-    const first = await reader.read();
+    // The first chunk is pulled here, BEFORE createGuardedBody takes ownership
+    // of the reader (pass 73 — the same defect pass 72 fixed in the admin
+    // preview). If this read faults, the catch below releases the concurrency
+    // slot but nothing cancelled the upstream handle, so the accounting said
+    // "free" while an S3 socket or local fd was still open — and this is the
+    // route every image and video in the UI flows through. Cancel first, then
+    // let the catch answer.
+    const first = await reader.read().catch(async (e) => {
+      await reader.cancel().catch(() => undefined);
+      throw e;
+    });
     head = first.done ? new Uint8Array(0) : first.value!;
   } catch (e) {
     releaseHeldSlot();
