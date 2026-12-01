@@ -849,7 +849,7 @@ const IN_FLIGHT_STATUSES = ["running", "polling", "queued"] as const;
 // so the window is at least observable; failing the attempt instead would
 // trade this crash-window residue for aborting generation on any transient
 // statement error.
-export async function checkpointJobProgress(jobId: string, payload: unknown, worker: string): Promise<void> {
+export async function checkpointJobProgress(jobId: string, payload: unknown, worker: string): Promise<boolean> {
   // Same runtime requirement as completeJob: an omitted argument would be
   // dropped from the `where` by Prisma and quietly un-fence this write.
   if (!worker) throw new Error("checkpoint-without-holder: the writing worker's id is required");
@@ -877,6 +877,10 @@ export async function checkpointJobProgress(jobId: string, payload: unknown, wor
   if (res && res.count === 0) {
     throw new Error(`${JOB_ABANDONED}: the job left the queue while this attempt was running`);
   }
+  // TRUE when the write landed, FALSE when it was swallowed (pass 74). The
+  // supersede below must not assume the checkpoint moved on: see
+  // checkpointJobArtifact.
+  return res?.count === 1;
 }
 
 // Checkpoint a video attempt's artifact under `key`, deleting the key it
@@ -918,8 +922,27 @@ export async function checkpointJobArtifact(
   // an attempt whose row a peer has taken over must not checkpoint at all, so
   // the loser cannot supersede the winner's artifact — the deletion below is the
   // step that made a paid delivery unrecoverable before the fence existed.
-  await checkpointJobProgress(jobId, [{ key }], worker);
-  if (previous && previous !== key) await reclaimStoredArtifact(jobId, previous);
+  const persisted = await checkpointJobProgress(jobId, [{ key }], worker);
+  if (previous && previous !== key) {
+    if (persisted) {
+      await reclaimStoredArtifact(jobId, previous);
+    } else {
+      // The checkpoint write was SWALLOWED (a transient DB fault), so the
+      // checkpoint still names `previous` — and a later completeJob overwrites
+      // `images` with the new key, at which point nothing names the old object:
+      // no Image row, no checkpoint, no staleArtifacts, and erasure only walks
+      // keys. Record it as stale now, while it is still the durable witness
+      // (pass 74). Best-effort like every stale record: the fault that lost the
+      // checkpoint may also refuse this write, and a retry that resumes from the
+      // old checkpoint reclaims it anyway.
+      await recordStaleArtifact(jobId, previous).catch((err) => {
+        console.error(
+          `[queue] could not record superseded artifact for job ${jobId}: ${redactSensitive(err instanceof Error ? err.message : String(err))}`,
+        );
+        captureError(err, { jobId, checkpoint: "stale-record" });
+      });
+    }
+  }
 }
 
 // Recover jobs stuck in "running" or "polling" after a worker crash.

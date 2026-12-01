@@ -391,8 +391,12 @@ describe("pass 32 — the refund guard does not double-count this call's own res
     const user = await makeUser("refund-vanished", { credits: 0 });
     await prisma.$transaction(async (tx) => {
       // No row for this grantId: the fallback branch mints the replacement from
-      // "now", and every reader of expiresAt compares SQL now() — the app clock
-      // would hand the host↔database skew to the credits' whole lifetime.
+      // the DATABASE's clock, and every reader of expiresAt compares SQL now() —
+      // the app clock would hand the host↔database skew to the credits' whole
+      // lifetime. Since pass 74 the instant is a post-wait clock_timestamp()
+      // (dbNow is `now()`, the transaction start — the pre-wait instant pass 73
+      // replaced for the verdict above); on a quiet host the two agree, so the
+      // behavioral check below still holds and the source assertion pins which.
       await refundCreditsTx(tx, user.id, 5, [{ grantId: "p32-gone-grant", amount: 5 }], "job", "p32-job-gone");
     });
     const replacement = await prisma.creditGrant.findFirstOrThrow({
@@ -406,10 +410,12 @@ describe("pass 32 — the refund guard does not double-count this call's own res
     // while the two files run concurrently — leaving a live 24h-deadline grant
     // here would hand that file a foreign grant to race over.
     await prisma.creditGrant.delete({ where: { id: replacement.id } });
-    // And the shape the fix is: the fallback is the database's now, not the
-    // app's. (The behavioral check above cannot see a clock that agrees today.)
+    // And the shape the fix is: the fallback is the database's clock, read as
+    // its own post-wait statement, not dbNow() and not the app's. (The
+    // behavioral check above cannot see a clock that agrees today.)
     const src = fs.readFileSync(path.join(__dirname, "..", "lib", "ledger.ts"), "utf8");
-    expect(src).toMatch(/deadline \?\? \(await dbNow\(tx\)\)/);
+    expect(src).toMatch(/deadline \?\?\s*\(await tx\.\$queryRaw<Array<\{ now: Date \}>>\(Prisma\.sql`SELECT clock_timestamp\(\) AS now`\)\)\[0\]\.now/);
+    expect(src).not.toMatch(/deadline \?\? \(await dbNow\(tx\)\)/);
   }, 30_000);
 });
 

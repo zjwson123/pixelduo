@@ -426,8 +426,18 @@ describe("pass 61 — deployment gates", () => {
   });
 
   it("both image gates have a nested-SQLite plant and a recursive prune", () => {
-    expect(read(".dockerignore")).toContain("**/*.db");
+    const dockerignore = read(".dockerignore");
+    expect(dockerignore).toContain("**/*.db");
+    // Pass 74: the plant has to REACH the build context to be pruned. The
+    // exclusion above used to filter lib/ci-planted.db out too, so the file was
+    // absent before the Dockerfile ran and the gate passed with the recursive
+    // prune deleted (probed with a minimal build). The exception is what makes
+    // the gate real, and it must come AFTER the exclusion it overrides.
+    expect(dockerignore).toContain("!lib/ci-planted.db");
+    expect(dockerignore.indexOf("!lib/ci-planted.db")).toBeGreaterThan(dockerignore.indexOf("**/*.db"));
     const dockerfile = read("Dockerfile");
+    // The recursive half is the one that now removes the planted file.
+    expect(dockerfile).toContain("-name '*.db'");
     expect(dockerfile).toContain("-name '*.sqlite'");
     expect(read(".github/workflows/ci.yml")).toContain("ci-planted.db");
     const local = read("scripts/ci-local.sh");

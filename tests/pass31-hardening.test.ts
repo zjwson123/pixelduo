@@ -618,6 +618,14 @@ describe("pass 31 — the deploy gates and scripts assert what they act on", () 
       expect(dockerignore, `.dockerignore must filter ${name}`).toContain(name);
       expect(workerStage, `the worker prune must name ${name}`).toContain(name);
     }
+    // Pass 74: the NON-Docker artifact guard is the third list. pass 73 added
+    // .zcode to the two image filters and both gates but not to
+    // scripts/prune-standalone.mjs, so the documented `ship .next/standalone`
+    // deployment still carried the harness's session state.
+    const prune = fs.readFileSync(path.join(REPO, "scripts", "prune-standalone.mjs"), "utf8");
+    for (const name of [".vscode", ".idea", ".claude", ".cursor", ".zcode", "research"]) {
+      expect(prune, `prune-standalone must exclude ${name}`).toContain(`"${name}"`);
+    }
     const ci = fs.readFileSync(path.join(REPO, ".github", "workflows", "ci.yml"), "utf8");
     const local = fs.readFileSync(path.join(REPO, "scripts", "ci-local.sh"), "utf8");
     for (const gate of [ci, local]) {

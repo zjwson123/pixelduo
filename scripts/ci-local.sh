@@ -106,10 +106,12 @@ done
 [ "$audited" = 1 ] || { echo "[audit] the registry audit endpoint stayed unavailable — refusing to report a runtime tree it never checked"; exit 1; }
 
 echo "[2/9] container images (deps + web + worker, artifact asserted)"
-# A nested SQLite file no .dockerignore pattern reached (they were all anchored
-# to the context root) is what the worker image's recursive prune must remove
+# A nested SQLite file is what the worker image's recursive prune must remove
 # (pass 61). Plant one before the build so the artifact assertion below has
 # material to look at on a fresh clone; the trap removes it on every exit path.
+# `.dockerignore` is now recursive (`**/*.db`) and carries ONE negation for this
+# exact path (pass 74) — without it the plant never entered the context and the
+# gate could not fail even with the Dockerfile prune deleted (probed).
 if [ ! -e lib/ci-planted.db ]; then
   printf 'SQLite format 3\000ci-planted' > lib/ci-planted.db
   PLANTED_NESTED_DB=1

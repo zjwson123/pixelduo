@@ -83,6 +83,12 @@ const FLOORS: Record<string, string> = {
  *   glob 3.0.0 - 14.0.1 GHSA-3g3m-2fjr-6pw4 — the patched 14.0.2 also pulls
  *                       minimatch ^11.0.2, which clears GHSA-g3hv-75wg-m249
  *                       (minimatch < 11.0.1) transitively.
+ *   glob 13.0.5 - 14.0.5 GHSA-qxr8-q827-836c (pass 74) — `ignore` patterns
+ *                       bypass the braceExpandMax ceiling applied to `pattern`,
+ *                       so an untrusted ignore list is an unbounded expansion
+ *                       (CWE-400/405/770). Still the Sentry build-time plugin's
+ *                       copy; 14.0.6 is the first patched release, so the scoped
+ *                       override moved there and this floor follows it.
  *   deepmerge-ts <8.0.0 GHSA-ggr8-5vv4-36mx — stack exhaustion when merging
  *                       recursive object graphs (CWE-674). Reached through
  *                       @prisma/config, which the Prisma CLI loads to read a
@@ -99,7 +105,7 @@ const FLOORS: Record<string, string> = {
  */
 const TRANSITIVE_FLOORS: Record<string, string> = {
   qs: "6.17.0",
-  glob: "14.0.2",
+  glob: "14.0.6",
   "deepmerge-ts": "8.0.0",
 };
 

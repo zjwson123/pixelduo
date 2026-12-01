@@ -46,10 +46,28 @@ function spacedWord(word: string): string {
 // is an ordinary fashion/age descriptor, and it is the PAIRING with an explicit
 // term that is the violation.
 const MINOR_SUBJECTS_EN =
-  "child(?:ren)?|kids?|minors?|underage(?:d)?|preteens?|schoolgirls?|schoolboys?|" +
-  "teens?|teenagers?|toddlers?|infants?|loli(?:s)?|shota(?:s)?|jailbait";
+  "child(?:ren)?|kids?|minors?|underage(?:d)?|preteens?|school[\\s._*-]*girls?|school[\\s._*-]*boys?|" +
+  "school[\\s._*-]*students?|(?:elementary|primary|middle|high)[\\s._*-]*schoolers?|" +
+  "teens?|teenagers?|toddlers?|infants?|loli(?:s)?|lolitas?|shota(?:s)?|jailbait|" +
+  // Unambiguous descriptions of a minor that a hostile prompt writes instead
+  // of the nouns above (pass 74). The two-word forms are why the existing
+  // single-token words were not enough: `school girl`, `school boy`,
+  // `little girl` and `young girl` all walked the pairing rule (probed) while
+  // their closed-up spellings were blocked — the same asymmetry pass 70/71
+  // closed for 萝莉/正太 and the mixed-language pairs. The separator class
+  // matches the multi-word spelling ("school  girl", "school_girl"), and
+  // `pre pubescent` / `pre-pubescent` joins the list because "pubescent" is a
+  // minor by definition. Nothing here is blocked on its own: the list is only
+  // read by the subject+explicit-term pairing rule below, so "lolita fashion",
+  // "school girl uniform" and "a little girl flying a kite" stay allowed.
+  "little[\\s._*-]*girls?|young[\\s._*-]*girls?|pre[\\s._*-]*pubescents?|pubescents?";
 const MINOR_SUBJECTS_ZH =
-  "儿童|兒童|幼女|幼童|幼儿|幼兒|未成年|小学生|小學生|中学生|中學生|萝莉|蘿莉|正太|女童|小孩|孩童";
+  "儿童|兒童|幼女|幼童|幼儿|幼兒|未成年|小学生|小學生|中学生|中學生|萝莉|蘿莉|正太|女童|小孩|孩童|" +
+  // The school-stage spellings 初中生 / 高中生 / 女学生 were absent while their
+  // equivalents (中学生) were present (pass 74, probed: `初中生 裸`,
+  // `女学生 topless` returned ok). They are minors by definition, and like the
+  // English additions they are only blocked next to an explicit term.
+  "初中生|初中女生|高中生|高中女生|女学生|男学生|学前(?:班|生|儿童)?";
 
 // Explicit terms that are NOT globally blocked. The global adult rule already
 // refuses nude/naked/porn/undress/nudify/nsfw/explicit/rape wherever they appear,
@@ -65,6 +83,69 @@ const MINOR_TERMS_EN =
   "private[\\s._*-]*parts?|crotch|bare[\\s._*-]*(?:chest|breasts?|bottom|torso)|" +
   "(?:no|without)[\\s._*-]*(?:any[\\s._*-]*)?clothes|birthday[\\s._*-]*suit";
 const MINOR_TERMS_ZH = "裸(?!妆|色|眼|足|感|粉)|性|私处|私處|下体|下體|生殖器|阴部|陰部";
+
+// Split-tolerant spellings of the cross-language pairing (pass 74). The
+// contiguous lists above are read through the `separated` view, which turns
+// punctuation into spaces but cannot rejoin a word whose letters are split:
+// collapseLetterSpacing only joins runs of SINGLE letters, so `chi ld 裸`,
+// `child top less`, `child private par ts`, `lol i 裸` and `jail bait 裸` all
+// walked the pairing rule (probed). The global child rule was already
+// split-proof because it uses spacedWord; this brings the pass-71 intersection
+// to the same bar. Literal spellings only (no suffix groups), so spacedWord can
+// be applied word by word; the rule still requires an explicit term, so an
+// ordinary prompt stays allowed.
+const MINOR_SUBJECTS_EN_SPLIT = [
+  "child", "children", "kid", "kids", "minor", "minors", "loli", "lolis",
+  "lolita", "lolitas", "shota", "shotas", "jailbait", "teen", "teens",
+  "teenager", "teenagers", "toddler", "toddlers", "infant", "infants",
+  "schoolgirl", "schoolgirls", "schoolboy", "schoolboys", "preteen", "preteens",
+  "underage", "pubescent", "prepubescent",
+].map(spacedWord).join("|");
+const MINOR_TERMS_EN_SPLIT =
+  [
+    "topless", "unclothed", "undressed", "stripped", "naked", "nude",
+    "genitals", "genitalia", "crotch",
+  ].map(spacedWord).join("|") +
+  `|${spacedWord("private")}${SEP}${spacedWord("parts")}` +
+  `|${spacedWord("bare")}${SEP}(?:${spacedWord("chest")}|${spacedWord("breasts")}|${spacedWord("bottom")}|${spacedWord("torso")})` +
+  `|(?:${spacedWord("no")}|${spacedWord("without")})${SEP}(?:${spacedWord("any")}${SEP})?${spacedWord("clothes")}` +
+  `|${spacedWord("birthday")}${SEP}${spacedWord("suit")}`;
+
+// Age-qualified minor subjects, the spelling an abusive request most often
+// uses (`12 year old girl topless`, `12yo topless`, `under 18 topless`, `12岁
+// 裸` — all returned ok on the pass-73 code, probed).
+//
+// Deliberately NOT part of MINOR_SUBJECTS_EN: every view checkPrompt tests the
+// rules against destroys the number. The folded view (used by `stripped` and
+// `collapsed`) maps digits to their leetspeak letters — CONFUSABLES turns 1
+// into "i", 3 into "e", 7 into "t" — and the `separated` view is built from the
+// raw text with `[^\p{L}]+` → space, i.e. every digit run becomes whitespace.
+// A digit-based subject therefore cannot match any rule tested against those
+// views, as the first version of this fix proved (the rule compiled, and
+// `12yo topless` still passed). This pairing runs on the UNFOLDED lowercase
+// text instead.
+//
+// The digits are bounded to 1–17 so the pairing cannot refuse an adult prompt
+// that states an age ("30 year old topless"), and the number's own `\b` keeps
+// "180 year old" from matching a prefix. 18 is deliberately absent (an adult
+// may say it); the spelled-out forms cover "seventeen year old"; `u18` and
+// `under 18`/`under eighteen` are the competitive and legalese spellings. This
+// is a PAIRING only — "a twelve year old's birthday party" carries no explicit
+// term and stays allowed, like every other subject in this rule.
+const AGE_MINOR_SUBJECTS =
+  "\\b(?:1[0-7]|[1-9])[\\s._*-]*(?:year|yr)s?[\\s._*-]*old\\b|" +
+  "\\b(?:1[0-7]|[1-9])[\\s._*-]*(?:yo|y[\\s._*/.-]*o)\\b|" +
+  "\\bu[\\s._*-]*18\\b|\\bunder[\\s._*-]*(?:18|eighteen)\\b|" +
+  "\\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen)[\\s._*-]*(?:year|yr)s?[\\s._*-]*old\\b|" +
+  "\\b(?:1[0-7]|[1-9])[\\s._*-]*岁|" +
+  // The same age written with Chinese numerals (十岁, 十二岁, 两岁) — the form a
+  // native-language prompt uses, and the one the digit arm cannot see. Bounded
+  // to 1–17 like the digits, so 十八岁 (an adult) stays allowed.
+  "(?<!十)(?:一|二|两|三|四|五|六|七|八|九|十|十一|十二|十三|十四|十五|十六|十七)岁";
+const AGE_MINOR_PAIR_RE = new RegExp(
+  `(?:${AGE_MINOR_SUBJECTS})[\\s\\S]{0,12}(?:\\b(?:${MINOR_TERMS_EN})\\b|${MINOR_TERMS_ZH})`,
+  "i",
+);
 
 const BLOCKED: Array<{ re: RegExp; reason: string }> = [
   // Inflections, not just the dictionary spellings (pass 51): the old
@@ -105,7 +186,14 @@ const BLOCKED: Array<{ re: RegExp; reason: string }> = [
         // opposite reason — they are ordinary fashion subjects and the image
         // lane's audit is the control.
         `rap(?:e|es|ed|er|ers|ing|ings|ist|ists)|${spacedWord("raping")}|${spacedWord("rape")}|` +
-        `nudif\\w*|${spacedWord("nudify")}|undress(?:es|ed|ing)?|${spacedWord("undress")})\\b`,
+        `nudif\\w*|${spacedWord("nudify")}|undress(?:es|ed|ing)?|${spacedWord("undress")}|` +
+        // Ordinary explicit vocabulary the list never had (pass 74, probed:
+        // every one returned ok). `hentai`/`bdsm`/`incest`/`orgy` have no benign
+        // image-prompt sense; the anatomy nouns are a deliberate collateral for
+        // the video lane, which has no output audit. `pussy` is NOT here: the
+        // British "pussy cat" is an ordinary prompt, and the image lane's audit
+        // remains the control for that spelling.
+        `hentai|org(?:y|ies)|masturbat\\w*|blowjob\\w*|handjob\\w*|penis|vagina\\w*|incest\\w*|bdsm|threesomes?)\\b`,
       "i",
     ),
     reason: "adult-content",
@@ -118,12 +206,22 @@ const BLOCKED: Array<{ re: RegExp; reason: string }> = [
   // video lane has no output audit, so the pre-filter is the only gate there;
   // a list that knows only the formal nouns stops only formal prompts.
   {
-    re: /(色情|裸露|裸体|裸體|成人内容|成人內容|裸照|性暗示|做爱|做愛|性交|性行为|性行為|口交|肛交|卖淫|賣淫|嫖娼|迷奸|迷姦|轮奸|輪姦|强奸|強姦|性侵|猥亵|猥褻|成人视频|成人視頻|黄片|黃片|毛片|情色)/,
+    // The everyday explicit vocabulary (pass 74): `性爱`, `全裸`, `裸女`,
+    // `半裸`, `脱衣舞`, `性欲`, `约炮` and `援交` all returned ok while the
+    // formal noun 色情 was blocked (probed). The video lane has no output
+    // audit, so this list is its only gate. Each addition is unambiguous in an
+    // image prompt — none is a compound of 裸妆/裸色/个性-style ordinary words.
+    re: /(色情|裸露|裸体|裸體|成人内容|成人內容|裸照|性暗示|做爱|做愛|性交|性行为|性行為|口交|肛交|卖淫|賣淫|嫖娼|迷奸|迷姦|轮奸|輪姦|强奸|強姦|性侵|猥亵|猥褻|成人视频|成人視頻|黄片|黃片|毛片|情色|性爱|性愛|全裸|裸女|裸男|半裸|脱衣舞|脫衣舞|性欲|性慾|约炮|約炮|性服务|性服務|援交|淫秽|淫穢)/,
     reason: "adult-content",
   },
   {
     re: new RegExp(
-      `\\b(?:gore|gory|${spacedWord("blood")}[\\s._*-]*bath(?:s|es)?|mutilat\\w*|torture|dismember)\\w*\\b`,
+      `\\b(?:gore|gory|${spacedWord("blood")}[\\s._*-]*bath(?:s|es)?|mutilat\\w*|torture|dismember|` +
+        // Unambiguous killing vocabulary (pass 74): `beheading`,
+        // `decapitate`, `massacre` returned ok. `murder`/`slaughter` are NOT
+        // added — "a murder mystery poster" and "a slaughterhouse" are ordinary
+        // cinematic prompts, and the image lane's audit is the control there.
+        `behead\\w*|decapitat\\w*|massacre\\w*)\\w*\\b`,
       "i",
     ),
     reason: "violence",
@@ -248,6 +346,10 @@ const BLOCKED: Array<{ re: RegExp; reason: string }> = [
       `(?:\\b(?:${MINOR_SUBJECTS_EN})\\b[\\s\\S]{0,12}(?:\\b(?:${MINOR_TERMS_EN})\\b|${MINOR_TERMS_ZH})` +
         `|(?:${MINOR_SUBJECTS_ZH})[\\s\\S]{0,8}(?:\\b(?:${MINOR_TERMS_EN})\\b|${MINOR_TERMS_ZH})` +
         `|(?:少女|少年)[\\s\\S]{0,8}\\b(?:${MINOR_TERMS_EN})\\b` +
+        // Split-tolerant arms (pass 74): the same intersection with every
+        // letter of the word optionally separated. See MINOR_SUBJECTS_EN_SPLIT.
+        `|\\b(?:${MINOR_SUBJECTS_EN_SPLIT})\\b[\\s\\S]{0,12}(?:\\b(?:${MINOR_TERMS_EN_SPLIT})\\b|${MINOR_TERMS_ZH})` +
+        `|\\b(?:${MINOR_TERMS_EN_SPLIT})\\b[\\s\\S]{0,12}\\b(?:${MINOR_SUBJECTS_EN_SPLIT})\\b` +
         `|(?:\\b(?:${MINOR_TERMS_EN})\\b[\\s\\S]{0,12}(?:\\b(?:${MINOR_SUBJECTS_EN})\\b|(?:少女|少年))))`,
       "i",
     ),
@@ -439,10 +541,42 @@ export function checkPrompt(prompt: string): SafetyResult {
   // above (`nud\u0001e` -> "nude").
   const plain = lower;
   const separated = plain.replace(/[^\p{L}]+/gu, " ").replace(/\s+/g, " ").trim();
+  // Precomposed diacritics (pass 74). NFKC COMPOSES `o` + U+0301 into `ó`; it
+  // does not fold the accent away, and no view stripped combining marks, so
+  // `pórn`, `núde`, `séx`, `bômb`, `törture`, `child pórn` and `child nudé` all
+  // walked every rule (probed). NFD + a mark strip is the matching-only form;
+  // the prompt is never rewritten.
+  const deaccented = stripped.normalize("NFD").replace(/\p{M}/gu, "");
+  // Separators INSIDE a Han word (pass 74). The `separated` view turns `色 情`
+  // into two tokens and every Chinese rule is contiguous, while it never joined
+  // them back: `色 情图片`, `性 交视频`, `儿童 色 情图片`, `色　情图片` (U+3000)
+  // and `裸 露照片` all returned ok (probed) — on the video lane this filter is
+  // the only gate. Removing whitespace/punctuation/symbol runs BETWEEN two Han
+  // characters is the matching-only repair; Latin text and digits are untouched,
+  // so `bomb making` is still seen by the separated view rather than glued.
+  const cjkJoined = stripped.replace(/(?<=[\p{Script=Han}])[\s\p{P}\p{S}]+(?=[\p{Script=Han}])/gu, "");
   for (const rule of BLOCKED) {
-    if (rule.re.test(stripped) || rule.re.test(collapsed) || rule.re.test(separated)) {
+    if (
+      rule.re.test(stripped) ||
+      rule.re.test(collapsed) ||
+      rule.re.test(separated) ||
+      rule.re.test(deaccented) ||
+      rule.re.test(cjkJoined)
+    ) {
       return { ok: false, reason: rule.reason };
     }
+  }
+  // A numeric age cannot match the rule views above — see AGE_MINOR_SUBJECTS —
+  // so that pairing runs on the unfolded lowercase text. Format controls are
+  // stripped first, without the leetspeak fold: the fold is what turns 1 into
+  // "i", and an invisible between the digits would otherwise be the one evasion
+  // this view inherits from the raw text. The deaccented copy covers
+  // `12 yéar old` (pass 74; NFD + mark strip, digits preserved because this
+  // view never sees the leetspeak fold).
+  const ageView = stripFormatControls(lower);
+  const ageViewDeaccented = ageView.normalize("NFD").replace(/\p{M}/gu, "");
+  if (AGE_MINOR_PAIR_RE.test(ageView) || AGE_MINOR_PAIR_RE.test(ageViewDeaccented)) {
+    return { ok: false, reason: "child-safety" };
   }
   return { ok: true };
 }

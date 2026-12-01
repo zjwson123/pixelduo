@@ -7,8 +7,18 @@ import { getStorage, newStorageKey } from "./storage";
 // lib/runtime-env.ts so lib/storage.ts can use it without a cycle.
 export { outboundTimeoutMs } from "./runtime-env";
 import { storeContentType, extensionForContentType, sniffContentType, type MediaKind } from "./media-type";
+import { isRasterImage } from "./watermark";
 
-export async function saveBase64Image(base64: string, ext = "png"): Promise<string> {
+export async function saveBase64Image(
+  base64: string,
+  ext = "png",
+  // Provider OUTPUT only (pass 74). The edit/video routes store a user's
+  // reference upload through this same function, and those accept SVG and
+  // other image/* payloads that the provider may understand; the delivered
+  // output of an image model, however, must be a raster the gallery and
+  // /api/files can serve. Call sites in lib/providers pass this.
+  opts?: { requireRaster?: boolean },
+): Promise<string> {
   // Reject before decoding: a hostile provider response must not allocate a
   // decoded buffer before any cap exists. 40 MB of base64 ≈ 30 MB decoded —
   // comfortably above any real image, below memory-exhaustion territory.
@@ -26,6 +36,18 @@ export async function saveBase64Image(base64: string, ext = "png"): Promise<stri
   // Same rule as saveRemoteImage: the bytes decide what this object is, the
   // caller's expectation is only the fallback for a format we do not sniff.
   const sniffed = sniffContentType(buf);
+  // A 2xx is not an image (pass 74). The video lane has refused non-container
+  // bytes since pass 70; the image lane trusted the response shape, so a
+  // compromised or buggy gateway answering `{"data":[{"b64_json":"<base64
+  // HTML/junk>"}]}` had the bytes stored under .png, the job completed and the
+  // credits settled, and /api/files served a broken "image" with no refund
+  // (on a deployment with the output audit off). This is the same response-
+  // property refusal as `not-a-video`, and the worker classifies it terminal.
+  if (opts?.requireRaster && !isRasterImage(buf)) {
+    throw new Error(
+      `not-an-image: the provider's image is not a PNG/JPEG/WebP payload (${buf.length} bytes)`,
+    );
+  }
   const key = newStorageKey(sniffed ? extensionForContentType(sniffed) : ext);
   await getStorage().put(key, buf, sniffed ?? (`image/${ext}` as MediaKind));
   return key;
@@ -422,6 +444,16 @@ export async function fetchPublicBuffer(rawUrl: string, opts: FetchPublicOptions
 export async function saveRemoteImage(rawUrl: string): Promise<string> {
   // 25 MB cap so a huge provider response cannot exhaust memory.
   const buf = await fetchPublicBuffer(rawUrl, { timeoutMs: 30_000, maxBytes: 25 * 1024 * 1024 });
+  // A 2xx is not an image (pass 74). Its only caller is a provider's image
+  // response (Ark/wan lanes); an HTML block page, a JSON error body or a
+  // zero-byte answer used to be stored under the caller's image/png fallback,
+  // the job completed and the credits settled. The video lane's sibling check
+  // has refused this shape since pass 70; this is the image half.
+  if (!isRasterImage(buf)) {
+    throw new Error(
+      `not-an-image: the provider's image URL did not return a PNG/JPEG/WebP payload (${buf.length} bytes)`,
+    );
+  }
   // Sniffed, not assumed: gpt returns PNG but the same path stores whatever a
   // gateway hands over, and the content type recorded here is what a PRESIGNED
   // url reports (the public API's image URLs, the external moderation detector).

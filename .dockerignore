@@ -22,6 +22,14 @@ prisma/*.db-journal
 **/*.db-journal
 **/*.sqlite
 **/*.sqlite3
+# ...with one deliberate exception (pass 74): the CI and ci-local image gates
+# plant `lib/ci-planted.db` to prove the Dockerfile's RECURSIVE prune actually
+# removes a nested SQLite file. Without this line the `**/*.db` rule above kept
+# the plant out of the build context, so the file was absent from the image
+# before the prune ever ran — the gate passed whether or not the prune existed
+# (probed with a minimal build). The exception is an exact path that only the
+# gates create (`*.db` is gitignored), so it ships nothing a real build has.
+!lib/ci-planted.db
 # Every dotenv flavour, at ANY DEPTH. A pattern without `/` is anchored to the
 # context root and `*` does not cross directories, so `.env*` alone left
 # `prisma/.env` (a supported Prisma convention, and the place an operator may

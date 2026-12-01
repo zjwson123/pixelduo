@@ -85,7 +85,21 @@ export async function POST(req: Request) {
     // so any 6+ character string passed — while the documented erasure body
     // (`{confirm,password}`, docs/compliance/privacy.md) was rejected as
     // invalid input, making the documented call impossible for those users.
-    if (user.totpEnabled && user.totpSecret) {
+    if (user.totpEnabled) {
+      // Fail closed on an inconsistent row (pass 74). `totpEnabled && totpSecret`
+      // made an account with the flag on and no secret silently skip the second
+      // factor for IRREVERSIBLE erasure — password-only. Unreachable through the
+      // app's own writers (confirm sets both atomically, disable/reset-2fa clear
+      // both), so this is defense in depth against a hand-edited row or a future
+      // writer; scripts/reset-2fa.ts is the operator's cure.
+      if (!user.totpSecret) {
+        return fail(
+          new ApiError(
+            403,
+            "2fa-unavailable: the account has 2FA enabled but no enrolment secret — ask the operator to run scripts/reset-2fa.ts",
+          ),
+        );
+      }
       if (!body.token && !body.backupCode) return fail(new Error("2fa-code-required"));
       // The TOTP branch claims the code (a code observed inside its ±1 step
       // window must not also be able to erase the account). The backup-code

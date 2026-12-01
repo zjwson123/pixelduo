@@ -821,9 +821,17 @@ export async function refundCreditsTx(
   // snapshot) computes expiry at its own start, which is post-wait.
   const graceSec = REFUND_REPLACEMENT_GRACE_MS / 1000;
   const grantIds = Prisma.join(consumption.map((c) => c.grantId));
+  // The `userId` arm is defense in depth (pass 74): the ids come from
+  // Job.consumption, which spendCreditsTx writes from the caller's own grants,
+  // so there is no live cross-account path today. But a single bad JSON row —
+  // hand-edited data, a future writer — would otherwise let one account's
+  // refund increment another account's grant while crediting the caller, which
+  // breaks `credits == SUM(remaining)` for both. Filtering here makes such an
+  // id indistinguishable from a vanished grant, which the replacement path
+  // below already handles correctly for the caller.
   await tx.$queryRaw(
     Prisma.sql`SELECT id FROM "CreditGrant"
-      WHERE id IN (${grantIds})
+      WHERE id IN (${grantIds}) AND "userId" = ${userId}
       ${GRANT_LOCK_ORDER}
       FOR UPDATE`,
   );
@@ -848,7 +856,7 @@ export async function refundCreditsTx(
         -- that case, i.e. now + grace, which is always in the future.
         ("expiresAt" IS NOT NULL AND "expiresAt" + make_interval(secs => ${graceSec}) <= clock_timestamp()) AS "graceExpired"
       FROM "CreditGrant"
-      WHERE id IN (${grantIds})`,
+      WHERE id IN (${grantIds}) AND "userId" = ${userId}`,
   );
   // A carryover belongs to TWO orders: the one it was measured from (refId)
   // and the renewal whose cycle it is spent in (cycleOrderId / the legacy
@@ -965,9 +973,19 @@ export async function refundCreditsTx(
       // replacement's own expiry is later compared against SQL `now()` by
       // spendCreditsTx, runExpiry and the reminders, so minting it from the
       // app clock handed the host↔database skew to the credits' lifetime).
-      const expiresAt = new Date(
-        (deadline ?? (await dbNow(tx))).getTime() + REFUND_REPLACEMENT_GRACE_MS,
-      );
+      //
+      // clock_timestamp() in its own statement, not dbNow() (pass 74): dbNow is
+      // `now()`, the TRANSACTION's start, which is the pre-wait instant pass 73
+      // replaced for the verdict above. This path is reachable after the
+      // transaction waited on a lock (another grant, the job row, the user row)
+      // — the vanished grant has no lock of its own — and minting the
+      // replacement from the pre-wait instant gives it a lease shortened by the
+      // wait, i.e. the same customer-loss shape pass 73 fixed, in the one
+      // sibling that still read it.
+      const fallbackInstant =
+        deadline ??
+        (await tx.$queryRaw<Array<{ now: Date }>>(Prisma.sql`SELECT clock_timestamp() AS now`))[0].now;
+      const expiresAt = new Date(fallbackInstant.getTime() + REFUND_REPLACEMENT_GRACE_MS);
       if (row?.graceExpired) {
         // Late beyond the grace: the credits' life ended at their deadline and
         // the sweep would have destroyed them; a refund this late cannot revive

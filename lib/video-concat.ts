@@ -181,7 +181,12 @@ export async function concatVideos(a: Buffer, b: Buffer): Promise<Buffer | null>
     // already holds both inputs (up to 256 MB together), so materializing the
     // output here is what made the peak exceed the container (pass 44).
     const { size } = await fsp.stat(outPath);
-    if (size >= limit || size > CONCAT_MAX_IN_HEAP_BYTES) return null;
+    // A zero-byte output is an ffmpeg that "succeeded" without writing a frame
+    // (pass 74). Only the upper bounds were checked, so the worker could store
+    // and deliver an empty file as the paid extend clip. Refuse it like any
+    // other failed concat: the caller ships the segment alone, which is what
+    // the provider billed for.
+    if (size === 0 || size >= limit || size > CONCAT_MAX_IN_HEAP_BYTES) return null;
     return await fsp.readFile(outPath);
   } catch {
     return null;

@@ -89,7 +89,9 @@ export function isPermanentProviderError(msg: string): boolean {
     // for the same nothing. `not-a-video` is saveRemoteVideo's container check:
     // a 200 HTML/JSON error page from a CDN or relay cannot become a playable
     // clip on a retry either. Both are properties of the response.
-    /empty-image|not-a-video/i.test(msg) ||
+    // `not-an-image` is the image lane's new sibling (pass 74, lib/store):
+    // identical reasoning, and retrying an unusable 2xx pays for it again.
+    /empty-image|not-a-video|not-an-image/i.test(msg) ||
     // A 2xx whose body is a JSON PRIMITIVE (pass 71). `null` was the one shape
     // that escaped both this list and the siblings above: reading `.data` off it
     // threw a raw TypeError ("Cannot read properties of null …"), which matched

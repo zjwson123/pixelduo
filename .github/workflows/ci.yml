@@ -244,7 +244,10 @@ jobs:
       # .env assertion had nothing to look at (pass 61). Plant both BEFORE the
       # build — .dockerignore keeps .env out of the context, so the nested .db
       # is what exercises the Dockerfile prune, while .env exercises the
-      # context filter.
+      # context filter. The .db arm only works because .dockerignore carries an
+      # exact negation for lib/ci-planted.db (pass 74): the recursive `**/*.db`
+      # rule had been filtering the plant out of the context, so the file was
+      # absent before the prune ran and this gate could not fail.
       - name: Plant build-host-only files for the image gates
         run: |
           mkdir -p lib

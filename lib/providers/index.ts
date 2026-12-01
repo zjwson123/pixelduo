@@ -289,7 +289,7 @@ export async function generateWithGpt(
     );
     const items = (data.data as Array<Record<string, unknown>> | undefined) ?? [];
     const b64 = requireB64(items, "gpt-image-2");
-    const img = { key: await saveBase64Image(b64), model: "gpt" };
+    const img = { key: await saveBase64Image(b64, "png", { requireRaster: true }), model: "gpt" };
     out.push(img);
     if (onImage) await onImage(img);
   }
@@ -340,7 +340,7 @@ export async function editWithGpt(
     const data = await readJsonCapped(res);
     const items = (data.data as Array<Record<string, unknown>> | undefined) ?? [];
     const b64 = requireB64(items, "gpt-image-2 edit");
-    const img = { key: await saveBase64Image(b64), model: "gpt" };
+    const img = { key: await saveBase64Image(b64, "png", { requireRaster: true }), model: "gpt" };
     // Checkpoint the result like every other image lane. Without this the edit
     // path was the only one that remembered nothing: a transient failure after
     // the paid edits call (a watermark bake, a storage read, a lost
@@ -387,7 +387,7 @@ export async function generateWithSeedream(
     const data = await callWithKeys(getArkBaseUrl(), body, keys);
     const items = (data.data as Array<Record<string, unknown>> | undefined) ?? [];
     const b64 = requireB64(items, "seedream");
-    const img = { key: await saveBase64Image(b64), model: "seedream" };
+    const img = { key: await saveBase64Image(b64, "png", { requireRaster: true }), model: "seedream" };
     out.push(img);
     if (onImage) await onImage(img);
   }
@@ -514,7 +514,7 @@ export async function generateImages(input: {
     const models = input.model === "both" ? ["gpt", "seedream"] : [input.model];
     for (let i = 0; i < input.count; i++) {
       for (const m of models) {
-        const img = { key: await saveBase64Image(tinyPng), model: m };
+        const img = { key: await saveBase64Image(tinyPng, "png", { requireRaster: true }), model: m };
         out.push(img);
         if (input.onImage) await input.onImage(img);
       }

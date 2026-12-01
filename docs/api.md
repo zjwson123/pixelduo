@@ -94,3 +94,9 @@ accounts with 2FA enabled must also pass a current `token` (TOTP) or `backupCode
   `400 2fa-code-required`)
 - `GET /api/account/keys` → list (no raw keys)
 - `POST /api/account/keys/:id/revoke` → revoke immediately
+
+An account whose 2FA flag is set but whose enrolment secret is missing (a
+hand-repaired row — the app's own writers set and clear both together) is
+refused with `403 2fa-unavailable` on both this route and account erasure,
+rather than silently falling back to password-only. The operator clears the
+inconsistent flag with `npx tsx scripts/reset-2fa.ts`.

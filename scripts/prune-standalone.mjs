@@ -179,6 +179,15 @@ const SHIP_EXCLUDES = [
   ".idea",
   ".claude",
   ".cursor",
+  // Pass 74: pass 73 added .zcode (this harness's project state directory —
+  // session transcripts and tool output, the file class most likely to hold a
+  // pasted credential) to .dockerignore, the worker prune and both image gates,
+  // but not to THIS list — the guard for the documented non-Docker deployment
+  // that ships .next/standalone itself. `research/` is git- and
+  // docker-ignored too (provider cost research a developer keeps locally); the
+  // standalone artifact runs without either.
+  ".zcode",
+  "research",
   ".env.example",
   "prisma/seed.ts",
 ];

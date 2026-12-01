@@ -125,7 +125,23 @@ export async function POST(req: Request) {
     if (activeBefore >= MAX_ACTIVE_KEYS) {
       return fail(new Error("too-many-keys: revoke one before creating another"));
     }
-    if (user.totpEnabled && user.totpSecret) {
+    if (user.totpEnabled) {
+      // Fail closed on an inconsistent row (pass 74). The gate used to be
+      // `totpEnabled && totpSecret`, so an account with the flag on and no
+      // secret silently downgraded a PERMANENT credential mint to password-only.
+      // No writer produces that state today (confirm sets both in one UPDATE,
+      // disable/reset-2fa clear both atomically), which is why this is defense
+      // in depth — but a hand-edited row or a future writer must not be able to
+      // weaken the second factor by accident. The operator script
+      // scripts/reset-2fa.ts clears the flag so the owner can re-enrol.
+      if (!user.totpSecret) {
+        return fail(
+          new ApiError(
+            403,
+            "2fa-unavailable: the account has 2FA enabled but no enrolment secret — ask the operator to run scripts/reset-2fa.ts",
+          ),
+        );
+      }
       // normalizeBackupCode(undefined) would throw a TypeError → masked 500.
       if (!body.token && !body.backupCode) return fail(new Error("2fa-code-required"));
       // The TOTP branch claims the code: a code observed inside its ±1 step
