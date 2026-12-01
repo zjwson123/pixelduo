@@ -60,11 +60,37 @@ describe("worker retry / DLQ / recovery", () => {
       where: { id: job.id },
       data: { status: "running", heartbeatAt: new Date(Date.now() - 600_000) },
     });
-    const recovered = await recoverStuckJobs(60_000);
-    expect(recovered).toBeGreaterThanOrEqual(1);
-    const after = await prisma.job.findUniqueOrThrow({ where: { id: job.id } });
-    expect(after.status).toBe("queued"); // retried with backoff, not dead
-    expect(after.nextAttemptAt!.getTime()).toBeGreaterThan(Date.now());
+    // recoverStuckJobs is GLOBAL and bounded (ORDER BY id LIMIT 20): earlier
+    // files — and previous runs against the shared test database — can leave
+    // more than 20 stuck rows behind, and then THIS job, the newest id, is
+    // outside the batch. The sweep reports work done while its own row stays
+    // running (reproduced with 25 older parked rows), which reads as a
+    // regression in exactly the code the test exists to protect. Park the other
+    // stuck rows for the duration so the assertion measures the sweep, not the
+    // database's history; restore them afterwards.
+    const parked = await prisma.job.findMany({
+      where: { status: { in: ["running", "polling"] }, id: { not: job.id } },
+      select: { id: true, heartbeatAt: true },
+    });
+    if (parked.length) {
+      await prisma.job.updateMany({
+        where: { id: { in: parked.map((p) => p.id) } },
+        data: { heartbeatAt: new Date(Date.now() + 3_600_000) },
+      });
+    }
+    try {
+      const recovered = await recoverStuckJobs(60_000);
+      expect(recovered).toBeGreaterThanOrEqual(1);
+      const after = await prisma.job.findUniqueOrThrow({ where: { id: job.id } });
+      expect(after.status).toBe("queued"); // retried with backoff, not dead
+      expect(after.nextAttemptAt!.getTime()).toBeGreaterThan(Date.now());
+    } finally {
+      for (const p of parked) {
+        await prisma.job
+          .updateMany({ where: { id: p.id }, data: { heartbeatAt: p.heartbeatAt } })
+          .catch(() => undefined);
+      }
+    }
 
     // claimNextJob picks the oldest DUE job and marks it running. Create a
     // fresh due job so the assertion never depends on leftovers from other
