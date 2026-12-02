@@ -466,6 +466,20 @@ export async function processVideoJob(job: {
       }
       let extendVideoUrl: string | undefined;
       if (job.sourceVideoKey) {
+        // The source object can vanish between the route's existence check and
+        // this attempt (gallery DELETE, account erasure, a storage fault that
+        // became permanent). Creating the task anyway mints a presigned URL for
+        // a missing key and asks the provider to run work it can never fetch;
+        // the job then fails and refunds, but the upstream task was created for
+        // nothing (pass 75). Refuse terminally BEFORE the billed create — the
+        // object cannot reappear, and a retry would re-check the same absence.
+        const srcSize = await getStorage().size(job.sourceVideoKey);
+        if (!srcSize) {
+          const msg = "source-video-missing: the extend source is no longer in storage";
+          await failJob(job.id, msg, { terminal: true, worker: workerId });
+          console.warn(`[worker ${workerId}] job ${job.id}: ${msg}`);
+          return true;
+        }
         // Ark fetches the reference video itself, so it needs a URL it can
         // reach: the S3 driver's publicUrl is a presigned GET (1h). In local
         // dev the endpoint is 127.0.0.1 and the upstream task will fail at

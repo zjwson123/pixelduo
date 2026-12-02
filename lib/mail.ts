@@ -687,6 +687,12 @@ function buildFeedbackNotification(input: FeedbackNotificationInput) {
   // is the backstop for any other caller of the builder.
   const page = input.page ? singleLine(input.page) : null;
   const userAgent = input.userAgent ? singleLine(input.userAgent) : null;
+  // `plan` was the last context field interpolated RAW (pass 75). User.plan is
+  // a closed catalog id today, so nothing can be forged through it — but it is
+  // the same line-forgery shape `page`/`agent` were hardened against, and the
+  // sibling webhook builder (lib/notify.ts) already flattens it. One value fed
+  // to two notification channels must not be quoted by one and not the other.
+  const plan = input.plan ? singleLine(input.plan) : null;
   const context = [
     `ref:      ${input.ref}`,
     `category: ${input.category}`,
@@ -695,7 +701,7 @@ function buildFeedbackNotification(input: FeedbackNotificationInput) {
         ? ` (user ${input.userId}${input.verified === false ? ", unverified" : ""})`
         : " (not signed in)"
     }`,
-    `plan:     ${input.plan ?? "—"}`,
+    `plan:     ${plan ?? "—"}`,
     `page:     ${page ?? "—"}`,
     `locale:   ${input.locale ?? "—"}`,
     `agent:    ${userAgent ?? "—"}`,

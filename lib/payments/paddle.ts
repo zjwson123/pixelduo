@@ -322,11 +322,25 @@ export class PaddleProvider implements PaymentProvider {
           };
         }
         if (data.status !== "approved") return IGNORED_WEBHOOK;
+        // Only the POSITIVE value means "full" (pass 75). The flag used to be
+        // derived by exclusion (`type !== "partial"`), so every other value —
+        // including Paddle's documented `tax` and `fee` adjustment types, and
+        // any future or renamed one — parsed as a FULL refund. A tax-location
+        // correction is an ordinary adjustment (`action: "refund"`,
+        // `status: "approved"`, `type: "tax"`) that returns a few dollars of
+        // tax, and by exclusion it revoked every grant the order funded (6000
+        // credits) and dropped the paid tier for a $2 return. The route then
+        // deduped every provider retry against the now-`refunded` order, so
+        // nothing could self-correct. Anything that is neither `full` nor
+        // `partial` now leaves the flag undefined, which is the route's
+        // measured path: the amount still accumulates, and promotion to a full
+        // revoke happens only when the accumulated returns reach the collected
+        // basis.
         return {
           provider: this.name,
           eventId: parsed.event_id,
           type: "refunded",
-          fullRefund: typeof data.type === "string" ? data.type !== "partial" : undefined,
+          fullRefund: data.type === "full" ? true : data.type === "partial" ? false : undefined,
           refundAmountUsd: amountUsd,
           refundAdjustmentId: adjustmentId,
           providerOrderId,

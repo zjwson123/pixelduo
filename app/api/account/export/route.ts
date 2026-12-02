@@ -1,6 +1,7 @@
-import { requireUserId, ok, fail, enforceUserRateLimit, refuseCrossSiteRequest } from "@/lib/api";
+import { requireUserId, ok, fail, enforceUserRateLimit, refuseCrossSiteRequest, ApiError } from "@/lib/api";
 import { prisma } from "@/lib/prisma";
 import { redactJobError } from "@/lib/queue";
+import { acquireExportSlot } from "@/lib/export-guard";
 
 // Rows exported per table before the response is cut off. The bound itself is
 // deliberate (an unpaged response has no ceiling), but it used to be SILENT: a
@@ -20,6 +21,20 @@ import { redactJobError } from "@/lib/queue";
 const EXPORT_ROW_LIMIT = 5000;
 
 export async function POST(req: Request) {
+  // One export at a time per process (pass 75). The row cap bounds rows, not
+  // bytes: Job.prompt is up to 4000 characters, so a single heavy export holds
+  // tens of MB of strings before JSON.stringify and the response body copy,
+  // and the 3/hour limiter allows three of them to run in the same instant.
+  // See lib/export-guard.ts. Acquired before the credential so ONE `finally`
+  // covers every later path (the guard is a counter, not a credential check,
+  // and the unauthenticated path it briefly covers is a session decode plus a
+  // limiter — there is no body to read and nothing slow to hold).
+  const releaseSlot = acquireExportSlot();
+  if (!releaseSlot) {
+    return fail(
+      new ApiError(429, "export-busy: another export is being prepared — try again in a moment", 5),
+    );
+  }
   try {
     // Body-less route: the JSON media-type CSRF rule never ran here. See
     // refuseCrossSiteRequest (pass 45).
@@ -273,5 +288,7 @@ export async function POST(req: Request) {
     });
   } catch (e) {
     return fail(e);
+  } finally {
+    releaseSlot();
   }
 }

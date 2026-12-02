@@ -80,6 +80,16 @@ export async function POST(req: Request) {
         srcKey = undefined;
       }
       if (!srcKey) return fail(new Error("invalid-input: source video file is missing"));
+      // The Job row and the stored object are two facts (pass 75). Gallery
+      // DELETE removes the blob and its Image row but leaves the Job row
+      // `done`, so a clip the user deleted stayed a valid extend source: the
+      // extend job was created (credits pre-authed), the worker presigned a URL
+      // for an object that no longer existed, and Ark was asked to run a task it
+      // could never fetch. The hold is refunded on failure, so the loop was
+      // free to repeat. Refuse before charging; the worker repeats the check to
+      // cover a deletion that lands after this one.
+      const srcSize = await getStorage().size(srcKey);
+      if (!srcSize) return fail(new Error("invalid-input: source video file is missing"));
       const srcRange = srcInfo.durationSecRange;
       const segMax = Math.min(srcRange?.max ?? 15, EXTEND_TOTAL_CAP - srcDur);
       const segMin = srcRange?.min ?? 4;
