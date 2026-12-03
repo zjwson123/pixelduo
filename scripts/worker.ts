@@ -1,4 +1,4 @@
-import { checkpointJobArtifact, checkpointJobProgress, checkpointKeys, claimNextJob, completeJob, extendPollLease, failJob, heartbeat, reclaimStoredArtifact, recoverStuckJobs, setJobPolling, schedulePoll } from "../lib/queue";
+import { checkpointJobArtifact, checkpointJobProgress, checkpointKeys, claimNextJob, completeJob, extendPollLease, failJob, heartbeat, JOB_ABANDONED, reclaimStoredArtifact, recoverStuckJobs, setJobPolling, schedulePoll } from "../lib/queue";
 import { hostname } from "node:os";
 import { randomUUID } from "node:crypto";
 import { generateImages, laneCountFor, createVideoTask, pollVideoTask, saveRemoteVideo, mockImageProviderEnabled, type ProviderImage } from "../lib/providers";
@@ -74,6 +74,51 @@ async function discardRefusedOutput(jobId: string, keys: string[], transitioned:
     return;
   }
   for (const k of keys) await reclaimStoredArtifact(jobId, k);
+}
+
+// The fence immediately before an in-place watermark PUT (pass 76).
+//
+// The bake loop's `img.baked` flag comes from THIS attempt's snapshot. An
+// attempt that stalled past its lease (paused container, SIGSTOP, a suspended
+// VM — the class passes 31/37/39 treat as in scope) wakes holding `baked:false`
+// for a key a peer has since baked, checkpointed and delivered; the old code
+// re-composited the badge onto the delivered file and put it back over its only
+// copy (double badge, extra lossy re-encode), and if the user had deleted the
+// image meanwhile, recreated it with no Image row. Ask the durable row instead:
+// only the current holder may write, and a checkpoint/delivered list that
+// already names this key means the work is done.
+export async function watermarkPreflight(
+  jobId: string,
+  workerId: string,
+  key: string,
+): Promise<"proceed" | "already-baked" | "abandoned"> {
+  const row = await prisma.job.findFirst({
+    where: { id: jobId, worker: workerId, status: { in: ["running", "polling"] } },
+    select: { images: true },
+  });
+  if (!row) return "abandoned";
+  try {
+    const parsed = JSON.parse(row.images ?? "[]") as unknown;
+    if (Array.isArray(parsed)) {
+      for (const item of parsed) {
+        // Delivered rows are bare URL strings; in-flight checkpoints are
+        // objects. Either one naming the key means a peer already finished it.
+        if (typeof item === "string" && item === key) return "already-baked";
+        if (
+          typeof item === "object" &&
+          item !== null &&
+          (item as { key?: unknown }).key === key &&
+          (item as { baked?: unknown }).baked === true
+        ) {
+          return "already-baked";
+        }
+      }
+    }
+  } catch {
+    // An unreadable column is not proof of anything; the worker fence already
+    // answered "held", and the checkpoint write below stays fenced too.
+  }
+  return "proceed";
 }
 
 export async function processImageJob(job: {
@@ -251,6 +296,20 @@ export async function processImageJob(job: {
           console.warn(
             `[worker ${workerId}] job ${job.id}: ${img.key} is too small to carry the watermark badge — delivered unbadged`,
           );
+          continue;
+        }
+        // Durable fence immediately before the in-place PUT (pass 76): the
+        // snapshot's `baked` flag is this attempt's, and a stalled attempt's
+        // snapshot is stale. If the row is no longer ours, stand down; if the
+        // current checkpoint (or the delivered list) already holds this key
+        // baked, a peer has finished the work — writing again would double-badge
+        // the delivered file or recreate one the user deleted.
+        const preflight = await watermarkPreflight(job.id, workerId, img.key);
+        if (preflight === "abandoned") {
+          throw new Error(`${JOB_ABANDONED}: the job left the queue before its watermark was written`);
+        }
+        if (preflight === "already-baked") {
+          img.baked = true;
           continue;
         }
         // The bytes decide the recorded type, as everywhere else (lib/media-type).

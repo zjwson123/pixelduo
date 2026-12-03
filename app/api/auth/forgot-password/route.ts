@@ -21,8 +21,19 @@ const schema = z.object({ email: z.string().email().max(120) });
 // anyone, so a third party could hold it full and the owner's own request became
 // a silent no-op (`ok({sent:true})` with no token and no mail), i.e. the account
 // owner could be denied password recovery while being told to check their inbox.
-const ADDRESS_LIMIT = 5;
-const ADDRESS_WINDOW_MS = 15 * 60_000;
+//
+// The ceiling is per HOUR, not per 15 minutes (pass 76). The per-IP leg above is
+// 5 per 15 minutes, i.e. at most 20 an hour from ONE source; an address bucket
+// of 5/15 min let that single source hold it permanently full, refusing the
+// owner's own reset requests — and a completed reset is the documented exit
+// from a login-brake lockout (lib/login-guard.ts), so the same attacker could
+// combine the two to keep an account out with no self-service recovery. With 30
+// per hour, one source can spend at most 20 and the owner's own source keeps at
+// least 10 slots. A genuinely DISTRIBUTED campaign can still fill it; that is
+// the mail-bombing bound this bucket exists for, and it is a different class
+// from one cheap source.
+const ADDRESS_LIMIT = 30;
+const ADDRESS_WINDOW_MS = 60 * 60_000;
 
 // Always returns ok for the address-lookup path to avoid account enumeration;
 // only sends when the email exists.

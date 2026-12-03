@@ -68,6 +68,18 @@ export const FILE_STREAM_RESERVE_BURST = 8;
 // watchdog without waiting two minutes.
 export const STREAM_IDLE_TIMEOUT_MS = 120_000;
 
+// Absolute lifetime of one response (pass 76). The idle timer is a GAP timer:
+// it is re-armed on every pull, so a consumer that reads one chunk every 50s
+// never trips it (and stays under the S3 client's 60s socket timeout too) while
+// holding its slot forever. Six accounts at 64/64/8… slots could park every
+// stream in the process and answer every other tenant's gallery with
+// `429 too-many-streams` — the exact denial the per-owner cap exists to
+// prevent. A total budget bounds a stream however slowly it is drained; 30
+// minutes covers a 100 MB object on a ~0.5 Mbit/s link, far below any
+// legitimate viewer. A slow-reader campaign must now reopen streams, which the
+// per-owner and reserve caps bound.
+export const STREAM_MAX_LIFETIME_MS = 30 * 60_000;
+
 // Per-owner accounting is per PROCESS: with several app instances each has its
 // own ceiling, which is the same shape as the in-memory rate-limit fallback
 // and keeps the guard database-free on the hottest route in the app.
@@ -149,11 +161,13 @@ export function createGuardedBody(
   head: Uint8Array,
   release: () => void,
   idleMs: number = STREAM_IDLE_TIMEOUT_MS,
+  maxLifetimeMs: number = STREAM_MAX_LIFETIME_MS,
 ): ReadableStream<Uint8Array> {
   let headSent = false;
   let released = false;
   let ended = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let lifetimeTimer: ReturnType<typeof setTimeout> | null = null;
   let controllerRef: ReadableStreamDefaultController<Uint8Array> | null = null;
 
   const finish = () => {
@@ -161,33 +175,46 @@ export function createGuardedBody(
       clearTimeout(timer);
       timer = null;
     }
+    if (lifetimeTimer) {
+      clearTimeout(lifetimeTimer);
+      lifetimeTimer = null;
+    }
     if (!released) {
       released = true;
       release();
     }
   };
 
+  const retire = (reason: string) => {
+    if (ended) return;
+    ended = true;
+    // Nobody is going to finish reading this object (or it has been read for
+    // too long). Cancel the upstream handle (fd or S3 socket), fail the
+    // response so the socket is torn down, and return the slot.
+    // `controller.error` can throw if the consumer already cancelled, so it is
+    // swallowed.
+    reader.cancel().catch(() => undefined);
+    try {
+      controllerRef?.error(new Error(reason));
+    } catch {
+      // already closed/cancelled
+    }
+    finish();
+  };
+
   const arm = () => {
     if (ended) return;
     if (timer) clearTimeout(timer);
-    timer = setTimeout(() => {
-      if (ended) return;
-      ended = true;
-      // Nobody is going to read this object. Cancel the upstream handle (fd or
-      // S3 socket), fail the response so the socket is torn down, and return
-      // the slot. `controller.error` can throw if the consumer already
-      // cancelled, so it is swallowed.
-      reader.cancel().catch(() => undefined);
-      try {
-        controllerRef?.error(new Error("stream-idle-timeout"));
-      } catch {
-        // already closed/cancelled
-      }
-      finish();
-    }, Math.max(1, idleMs));
+    timer = setTimeout(() => retire("stream-idle-timeout"), Math.max(1, idleMs));
     // A stalled response must not keep the process alive on its own.
     (timer as unknown as { unref?: () => void }).unref?.();
   };
+
+  // Absolute lifetime, armed once and NEVER reset by a pull (pass 76). A
+  // consumer that reads just often enough to keep the gap timer re-armed is
+  // still bounded by this.
+  lifetimeTimer = setTimeout(() => retire("stream-lifetime-exceeded"), Math.max(1, maxLifetimeMs));
+  (lifetimeTimer as unknown as { unref?: () => void }).unref?.();
 
   return new ReadableStream<Uint8Array>({
     start(controller) {
@@ -206,8 +233,8 @@ export function createGuardedBody(
           }
         }
         const { done, value } = await reader.read();
-        // The idle timer may have fired while this read was in flight; the
-        // stream is already errored and the slot released.
+        // The idle/lifetime timer may have fired while this read was in flight;
+        // the stream is already errored and the slot released.
         if (ended) return;
         if (done) {
           ended = true;
@@ -226,10 +253,6 @@ export function createGuardedBody(
     cancel() {
       if (ended) return;
       ended = true;
-      if (timer) {
-        clearTimeout(timer);
-        timer = null;
-      }
       reader.cancel().catch(() => undefined);
       finish();
     },

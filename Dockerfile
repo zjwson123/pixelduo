@@ -218,7 +218,7 @@ RUN --mount=type=bind,source=.,target=/ctx \
     cp -a /ctx/. /app/ \
  && rm -rf \
       .env .env.* prisma/.env prisma/.env.* \
-      docs tests e2e designs data backups public perf \
+      docs tests e2e designs data backups public perf research \
       ./*.md docker-compose*.yml Caddyfile Dockerfile \
       .github .npmrc .gitignore .dockerignore \
       .vscode .idea .claude .cursor .zcode *.swp \

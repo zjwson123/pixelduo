@@ -403,6 +403,26 @@ export async function POST(req: Request) {
             Prisma.sql`SELECT id FROM "Order" WHERE "userId" = ${order.userId} AND kind = 'plan' ORDER BY id FOR UPDATE`,
           );
         }
+        // Re-read the reversal markers under the ORDER row lock (pass 76). The
+        // `order` object above was read before this transaction took any lock.
+        // A `refund.failed` that committed while this delivery waited appends
+        // `<refund>:reversed` and lowers the accumulator; the stale-snapshot
+        // correction below would then use the PRE-wait marker array, re-apply
+        // the reversed money through GREATEST(), and let the promotion block
+        // revoke credits and the paid tier for money Stripe returned to the
+        // merchant. The lock is the same row the accumulator UPDATEs and the
+        // claim below take (plan orders already hold it through the set above),
+        // so no new lock edge appears; the fresh READ COMMITTED statement is
+        // what sees a reversal committed during the wait.
+        let refundedAdjustments = order?.refundedAdjustments ?? [];
+        if (order) {
+          await tx.$queryRaw(Prisma.sql`SELECT id FROM "Order" WHERE id = ${order.id} FOR UPDATE`);
+          const freshMarkers = await tx.order.findUnique({
+            where: { id: order.id },
+            select: { refundedAdjustments: true },
+          });
+          if (freshMarkers) refundedAdjustments = freshMarkers.refundedAdjustments;
+        }
         // Only a FULL refund revokes credits AND flips the order: a partial
         // refund (e.g. $0.01) must neither wipe the remaining balance nor
         // consume the "paid" status a later full refund still needs.
@@ -479,7 +499,7 @@ export async function POST(req: Request) {
             // that really came back, so an order is promoted only when what did
             // NOT return leaves the total at the full basis or above.
             const reversedRefunds = new Set(
-              (order.refundedAdjustments ?? [])
+              refundedAdjustments
                 .filter((m) => m.endsWith(":reversed"))
                 .map((m) => m.slice(0, -":reversed".length)),
             );

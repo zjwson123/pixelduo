@@ -324,8 +324,13 @@ describe("forgot-password cannot be silently vetoed by a third party", () => {
   let victimEmail: string;
   let ipSeq = 0;
   const runOctet = Math.floor(Math.random() * 250) + 1;
+  // Pass 76 drains 30 address hits instead of 5; the global reset-mail budget is
+  // shared with every other file in the suite, so lift it for this describe and
+  // restore it afterwards.
+  const origMailLimit = process.env.AUTH_MAIL_HOURLY_LIMIT;
 
   beforeAll(async () => {
+    process.env.AUTH_MAIL_HOURLY_LIMIT = "9000";
     victimEmail = `p19-victim-${Date.now()}@test.dev`;
     await prisma.user.create({
       data: { email: victimEmail, passwordHash: "x", name: "P19 Victim" },
@@ -333,6 +338,8 @@ describe("forgot-password cannot be silently vetoed by a third party", () => {
   });
 
   afterAll(async () => {
+    if (origMailLimit === undefined) delete process.env.AUTH_MAIL_HOURLY_LIMIT;
+    else process.env.AUTH_MAIL_HOURLY_LIMIT = origMailLimit;
     await prisma.user.deleteMany({ where: { email: { startsWith: "p19-victim-" } } });
     await prisma.$disconnect();
   });
@@ -358,16 +365,22 @@ describe("forgot-password cannot be silently vetoed by a third party", () => {
     // full and the owner's own request became a silent no-op: `ok({sent:true})`,
     // no token, no mail. A recovery DoS with the victim told to check an inbox
     // that would stay empty.
+    // The ceiling is 30/hour since pass 76 (one source can add at most 20/hour
+    // through the per-IP leg, so it can no longer hold the address bucket full
+    // and deny the owner the reset that exits a login lockout). The property
+    // under test is unchanged: the two branches trip at the same point with the
+    // same answer.
+    const ADDRESS_LIMIT = 30;
     const invented = `p19-nobody-${Date.now()}@test.dev`;
     const realStatuses: number[] = [];
     const fakeStatuses: number[] = [];
-    for (let i = 0; i < 6; i++) realStatuses.push((await forgotPOST(request(victimEmail))).status);
-    for (let i = 0; i < 6; i++) fakeStatuses.push((await forgotPOST(request(invented))).status);
-    expect(realStatuses.slice(0, 5)).toEqual([200, 200, 200, 200, 200]);
-    expect(fakeStatuses.slice(0, 5)).toEqual([200, 200, 200, 200, 200]);
+    for (let i = 0; i < ADDRESS_LIMIT + 1; i++) realStatuses.push((await forgotPOST(request(victimEmail))).status);
+    for (let i = 0; i < ADDRESS_LIMIT + 1; i++) fakeStatuses.push((await forgotPOST(request(invented))).status);
+    expect(realStatuses.slice(0, ADDRESS_LIMIT)).toEqual(Array(ADDRESS_LIMIT).fill(200));
+    expect(fakeStatuses.slice(0, ADDRESS_LIMIT)).toEqual(Array(ADDRESS_LIMIT).fill(200));
     // Both trip at the same point, with the same answer.
-    expect(realStatuses[5]).toBe(429);
-    expect(fakeStatuses[5]).toBe(429);
+    expect(realStatuses[ADDRESS_LIMIT]).toBe(429);
+    expect(fakeStatuses[ADDRESS_LIMIT]).toBe(429);
   });
 
   it("creates no token for a request it refuses", async () => {

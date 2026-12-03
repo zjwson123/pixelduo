@@ -45,6 +45,7 @@ prisma/*.db-journal
 test-results
 playwright-report
 coverage
+research
 research/darktest
 designs/pixelduo/preview
 # Generated user content (rendered images, cached outputs): runtime output, not

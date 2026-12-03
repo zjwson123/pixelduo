@@ -90,6 +90,29 @@ describe("pass 75 — one account export may be materialized at a time", () => {
     expect(okBody.ok).toBe(true);
     expect(okBody.data?.user?.id).toBe(user.id);
   });
+
+  it("holds the slot until the response body has been consumed (pass 76)", async () => {
+    const user = await prisma.user.create({
+      data: { email: `p75-export-hold-${Date.now()}@test.dev`, passwordHash: "x", emailVerified: new Date() },
+    });
+    getServerSession.mockResolvedValue({
+      user: { id: user.id, sv: user.sessionVersion, totpPending: false },
+    });
+    _resetExportSlotForTests();
+
+    const res = await exportPOST(
+      new Request("http://localhost/api/account/export", { method: "POST" }),
+    );
+    expect(res.status).toBe(200);
+    // The handler has returned, but the serialized body is still behind the
+    // Response. Pre-fix the `finally` had already freed the single slot, so a
+    // second caller could build another tens-of-MB body beside this one.
+    expect(acquireExportSlot()).toBeNull();
+    await res.text();
+    const again = acquireExportSlot();
+    expect(again).not.toBeNull();
+    again!();
+  });
 });
 
 describe("pass 75 — the operator feedback mail cannot be given a second line through plan", () => {

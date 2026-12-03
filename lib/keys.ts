@@ -262,9 +262,16 @@ function deepSeekSource(): { key: string; baseUrl: string } | null {
     if (!/deepseek|ds-/i.test(name)) continue;
     const key = gw.api_keys?.find((k) => k.length > 0);
     if (!key) continue;
-    // The same gateway supplies the endpoint when it declares one; otherwise
-    // the vendor default, which is still DeepSeek's own host.
-    return { key, baseUrl: gw.base_url ? trim(gw.base_url) : "https://api.deepseek.com" };
+    // The gateway's key travels only to the gateway's OWN endpoint (pass 76).
+    // A cc-proxy gateway can hold a relay-issued key and no `base_url`; the
+    // old fallback then sent that credential to api.deepseek.com — a party
+    // that never issued it — while the sibling resolvers above (modelverse,
+    // ark, aliyun) already refuse exactly this shape. Skip it and keep
+    // looking; with no complete gateway the assistant stays offline rather
+    // than leaking the key. Only the env pair may name the vendor default,
+    // because there the operator supplied both halves explicitly.
+    if (!gw.base_url) continue;
+    return { key, baseUrl: trim(gw.base_url) };
   }
   return null;
 }

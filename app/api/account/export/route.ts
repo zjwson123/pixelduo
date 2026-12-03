@@ -1,7 +1,7 @@
-import { requireUserId, ok, fail, enforceUserRateLimit, refuseCrossSiteRequest, ApiError } from "@/lib/api";
+import { requireUserId, fail, enforceUserRateLimit, refuseCrossSiteRequest, ApiError } from "@/lib/api";
 import { prisma } from "@/lib/prisma";
 import { redactJobError } from "@/lib/queue";
-import { acquireExportSlot } from "@/lib/export-guard";
+import { acquireExportSlot, guardedExportResponse } from "@/lib/export-guard";
 
 // Rows exported per table before the response is cut off. The bound itself is
 // deliberate (an unpaged response has no ceiling), but it used to be SILENT: a
@@ -21,14 +21,26 @@ import { acquireExportSlot } from "@/lib/export-guard";
 const EXPORT_ROW_LIMIT = 5000;
 
 export async function POST(req: Request) {
+  // Body-less route: the JSON media-type CSRF rule never ran here. See
+  // refuseCrossSiteRequest (pass 45).
+  let userId: string;
+  try {
+    refuseCrossSiteRequest(req);
+    userId = await requireUserId();
+  } catch (e) {
+    return fail(e);
+  }
   // One export at a time per process (pass 75). The row cap bounds rows, not
   // bytes: Job.prompt is up to 4000 characters, so a single heavy export holds
   // tens of MB of strings before JSON.stringify and the response body copy,
   // and the 3/hour limiter allows three of them to run in the same instant.
-  // See lib/export-guard.ts. Acquired before the credential so ONE `finally`
-  // covers every later path (the guard is a counter, not a credential check,
-  // and the unauthenticated path it briefly covers is a session decode plus a
-  // limiter — there is no body to read and nothing slow to hold).
+  // See lib/export-guard.ts.
+  //
+  // Acquired AFTER the credential (pass 76): the guard is a process-wide
+  // single slot, so taking it before `requireUserId` let an anonymous caller
+  // occupy it and answer every authenticated export 429 until the request's
+  // own timeout. It is still acquired BEFORE the limiter, so a busy refusal
+  // does not spend the caller's hourly allowance (pass 75).
   const releaseSlot = acquireExportSlot();
   if (!releaseSlot) {
     return fail(
@@ -36,17 +48,18 @@ export async function POST(req: Request) {
     );
   }
   try {
-    // Body-less route: the JSON media-type CSRF rule never ran here. See
-    // refuseCrossSiteRequest (pass 45).
-    refuseCrossSiteRequest(req);
-    const userId = await requireUserId();
     // This is the most expensive read in the app (up to 25k rows serialized
     // into one unpaged body), so it needs a limit of its own — per ACCOUNT, and
     // the only leg: the per-IP one it carried first let one account spend the
     // bucket its neighbours' erasure/export also needed (see
     // enforceUserRateLimit).
     const limited = await enforceUserRateLimit(userId, "export", 3, 60 * 60_000);
-    if (limited) return fail(limited);
+    if (limited) {
+      // The allowance is spent; the slot is not (this request never prepared a
+      // body).
+      releaseSlot();
+      return fail(limited);
+    }
     // Bounded take so a hoarded account cannot force an unbounded response —
     // one past the cap, so truncation is detectable.
     const take = EXPORT_ROW_LIMIT + 1;
@@ -279,16 +292,23 @@ export async function POST(req: Request) {
         rows.length > EXPORT_ROW_LIMIT ? rows.slice(0, EXPORT_ROW_LIMIT) : rows,
       ]),
     );
-    return ok({
-      exportedAt: new Date().toISOString(),
-      truncated,
-      truncatedTables,
-      rowLimit: EXPORT_ROW_LIMIT,
-      data: { user, ...data },
-    });
+    // The slot is released when the body has been handed to the consumer (or
+    // abandoned), not when it was BUILT (pass 76): `ok()` returned the string
+    // to a pending socket write while `finally` freed the slot, so the next
+    // caller could build another tens-of-MB body beside it. See
+    // guardedExportResponse.
+    return guardedExportResponse(
+      {
+        exportedAt: new Date().toISOString(),
+        truncated,
+        truncatedTables,
+        rowLimit: EXPORT_ROW_LIMIT,
+        data: { user, ...data },
+      },
+      releaseSlot,
+    );
   } catch (e) {
-    return fail(e);
-  } finally {
     releaseSlot();
+    return fail(e);
   }
 }

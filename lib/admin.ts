@@ -16,6 +16,16 @@ export { ADMIN_GUARD_LOCK, ADMIN_TX_OPTIONS, assertAnotherAdminRemains } from ".
 // routes that write an operator id onto other accounts' rows, that is also an
 // erasure residue: the scrubbing erasure may have run before this transaction
 // inserted its `actorId`.
+//
+// KNOWN, DELIBERATELY OPEN (passes 70/76): these gates are session-only, while
+// the user-level equivalents (key mint, self-erasure) also require the password
+// and, when enabled, TOTP. A stolen live admin cookie is therefore sufficient
+// for the four destructive mutations — credit grants/clawbacks, role changes,
+// user erasure and moderation takedowns. Closing it means a re-auth prompt on
+// every one of them, and a coherent design must not lock out an OAuth-only or
+// password-less operator (whose account has no password to re-enter). That is a
+// product decision for the owner, not a missing branch: the sessionVersion,
+// per-admin limiters and in-transaction re-proof all still apply.
 export async function requireAdmin(): Promise<string> {
   return (await requireAdminSession()).id;
 }

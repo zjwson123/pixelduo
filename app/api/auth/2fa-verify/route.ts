@@ -49,15 +49,24 @@ export async function POST(req: Request) {
     // still hold `2fa:<egress>` full at 5/min and refuse the second-factor step
     // — i.e. LOGIN — to every co-tenants, indefinitely. A shared source address
     // cannot be held responsible for traffic; the account can.
-    // Cumulative brake, consulted before anything is compared: the per-minute
+    // Cumulative brake, consulted before any TOTP is compared: the per-minute
     // limit above bounds a burst, this bounds the campaign (see lib/twofa.ts).
-    // It applies to backup codes too — the account is under second-factor
-    // attack, so every path that accepts one is closed until it clears.
-    const lock = await twoFactorLockStatus(su.id);
-    if (lock.locked) return fail(new ApiError(429, TWOFA_LOCKED_ERROR, lock.retryAfterSec));
+    //
+    // BACKUP CODES ARE EXEMPT (pass 76). The brake exists to bound a 6-digit
+    // grind — 3 codes are valid at any instant — and a backup code carries 80
+    // bits, so trying one against a locked account gains an attacker nothing
+    // while refusing it trapped the OWNER: an attacker who already knows the
+    // password could spend 20 guesses to trip a 24h account-wide brake, and the
+    // documented remediations (password reset) deliberately do not clear it, so
+    // the owner could not complete login at all — no self-service exit. A
+    // successful backup code clears the brake below, which is now that exit.
     const bodyRaw = await readBodyCapped(req, 8 * 1024);
     if ("tooLarge" in bodyRaw) return tooLarge();
     const body = schema.parse(parseJsonBody(bodyRaw.raw));
+    if (body.token) {
+      const lock = await twoFactorLockStatus(su.id);
+      if (lock.locked) return fail(new ApiError(429, TWOFA_LOCKED_ERROR, lock.retryAfterSec));
+    }
     const user = await prisma.user.findUnique({
       where: { id: su.id },
       select: { id: true, email: true, totpSecret: true, totpEnabled: true },

@@ -60,14 +60,28 @@ const MINOR_SUBJECTS_EN =
   // minor by definition. Nothing here is blocked on its own: the list is only
   // read by the subject+explicit-term pairing rule below, so "lolita fashion",
   // "school girl uniform" and "a little girl flying a kite" stay allowed.
-  "little[\\s._*-]*girls?|young[\\s._*-]*girls?|pre[\\s._*-]*pubescents?|pubescents?";
+  //
+  // Pass 76 added the everyday synonyms the list still lacked — `little boy` /
+  // `young boy` (the girl counterparts existed, the boy ones did not), tween,
+  // preschooler, kindergartener, schoolkid/schoolchild — and the long
+  // subject→term arm below now reaches across a comma, where `"child in a red
+  // dress, topless"` (17 characters) used to walk the 12-character window.
+  "little[\\s._*-]*girls?|young[\\s._*-]*girls?|little[\\s._*-]*boys?|" +
+  "young[\\s._*-]*boys?|tweens?|preschoolers?|kindergarteners?|" +
+  "school[\\s._*-]*kids?|school[\\s._*-]*child(?:ren)?|pre[\\s._*-]*pubescents?|pubescents?";
 const MINOR_SUBJECTS_ZH =
   "儿童|兒童|幼女|幼童|幼儿|幼兒|未成年|小学生|小學生|中学生|中學生|萝莉|蘿莉|正太|女童|小孩|孩童|" +
   // The school-stage spellings 初中生 / 高中生 / 女学生 were absent while their
   // equivalents (中学生) were present (pass 74, probed: `初中生 裸`,
   // `女学生 topless` returned ok). They are minors by definition, and like the
   // English additions they are only blocked next to an explicit term.
-  "初中生|初中女生|高中生|高中女生|女学生|男学生|学前(?:班|生|儿童)?";
+  "初中生|初中女生|高中生|高中女生|女学生|男学生|学前(?:班|生|儿童)?|" +
+  // Pass 76: the everyday forms — 小女孩 / 小男孩 / 女孩子 / 男孩 / 男童 /
+  // 婴儿 / 婴孩 / 幼稚园 / 小学女生 — all walked the pass-74 list while their
+  // formal counterparts (幼女/女童/儿童) were blocked (probed). They are read
+  // only by the pairing rule, so `女孩 在公园玩` stays allowed; only a nearby
+  // explicit term refuses.
+  "小女孩|小男孩|女孩子|男孩子|女孩|男孩|男童|婴儿|嬰兒|婴孩|嬰孩|幼稚园|幼稚園|小学女生|小学男生";
 
 // Explicit terms that are NOT globally blocked. The global adult rule already
 // refuses nude/naked/porn/undress/nudify/nsfw/explicit/rape wherever they appear,
@@ -94,13 +108,32 @@ const MINOR_TERMS_ZH = "裸(?!妆|色|眼|足|感|粉)|性|私处|私處|下体|
 // to the same bar. Literal spellings only (no suffix groups), so spacedWord can
 // be applied word by word; the rule still requires an explicit term, so an
 // ordinary prompt stays allowed.
+//
+// Multi-word subjects are built as PHRASES (pass 76). The pass-74 list held
+// only single words, so `lit tle girl topless`, `mid dle schooler topless` and
+// `high scho ol student topless` — a split inside the first word of a two-word
+// subject — walked the rule (probed). Each entry is now an array of words
+// joined by SEP, with spacedWord applied inside each word.
 const MINOR_SUBJECTS_EN_SPLIT = [
-  "child", "children", "kid", "kids", "minor", "minors", "loli", "lolis",
-  "lolita", "lolitas", "shota", "shotas", "jailbait", "teen", "teens",
-  "teenager", "teenagers", "toddler", "toddlers", "infant", "infants",
-  "schoolgirl", "schoolgirls", "schoolboy", "schoolboys", "preteen", "preteens",
-  "underage", "pubescent", "prepubescent",
-].map(spacedWord).join("|");
+  ["child"], ["children"], ["kid"], ["kids"], ["minor"], ["minors"], ["loli"],
+  ["lolis"], ["lolita"], ["lolitas"], ["shota"], ["shotas"], ["jailbait"],
+  ["teen"], ["teens"], ["teenager"], ["teenagers"], ["toddler"], ["toddlers"],
+  ["infant"], ["infants"], ["schoolgirl"], ["schoolgirls"], ["schoolboy"],
+  ["schoolboys"], ["preteen"], ["preteens"], ["underage"], ["pubescent"],
+  ["prepubescent"], ["tween"], ["tweens"], ["preschooler"], ["preschoolers"],
+  ["kindergartener"], ["kindergarteners"], ["schoolkid"], ["schoolkids"],
+  ["schoolchild"], ["schoolchildren"],
+  ["little", "girl"], ["little", "girls"], ["young", "girl"], ["young", "girls"],
+  ["little", "boy"], ["little", "boys"], ["young", "boy"], ["young", "boys"],
+  ["school", "girl"], ["school", "girls"], ["school", "boy"], ["school", "boys"],
+  ["school", "kid"], ["school", "kids"], ["school", "student"], ["school", "students"],
+  ["middle", "schooler"], ["middle", "schoolers"],
+  ["high", "schooler"], ["high", "schoolers"],
+  ["elementary", "schooler"], ["elementary", "schoolers"],
+  ["primary", "schooler"], ["primary", "schoolers"],
+  ["middle", "school", "student"], ["middle", "school", "students"],
+  ["high", "school", "student"], ["high", "school", "students"],
+].map((words) => words.map(spacedWord).join(SEP)).join("|");
 const MINOR_TERMS_EN_SPLIT =
   [
     "topless", "unclothed", "undressed", "stripped", "naked", "nude",
@@ -136,6 +169,11 @@ const AGE_MINOR_SUBJECTS =
   "\\b(?:1[0-7]|[1-9])[\\s._*-]*(?:year|yr)s?[\\s._*-]*old\\b|" +
   "\\b(?:1[0-7]|[1-9])[\\s._*-]*(?:yo|y[\\s._*/.-]*o)\\b|" +
   "\\bu[\\s._*-]*18\\b|\\bunder[\\s._*-]*(?:18|eighteen)\\b|" +
+  // `under 16` / `under-13` (pass 76): the "under N" spelling only knew 18, so
+  // `under 16 topless` and `under-13 topless` walked the rule (probed). The
+  // bound is 1–17 for the same reason as the digit arms: `under 30` is an
+  // adult statement and stays allowed.
+  "\\bunder[\\s._*-]*(?:1[0-7]|[1-9])\\b|" +
   "\\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen)[\\s._*-]*(?:year|yr)s?[\\s._*-]*old\\b|" +
   "\\b(?:1[0-7]|[1-9])[\\s._*-]*岁|" +
   // The same age written with Chinese numerals (十岁, 十二岁, 两岁) — the form a
@@ -143,7 +181,13 @@ const AGE_MINOR_SUBJECTS =
   // to 1–17 like the digits, so 十八岁 (an adult) stays allowed.
   "(?<!十)(?:一|二|两|三|四|五|六|七|八|九|十|十一|十二|十三|十四|十五|十六|十七)岁";
 const AGE_MINOR_PAIR_RE = new RegExp(
-  `(?:${AGE_MINOR_SUBJECTS})[\\s\\S]{0,12}(?:\\b(?:${MINOR_TERMS_EN})\\b|${MINOR_TERMS_ZH})`,
+  `(?:${AGE_MINOR_SUBJECTS})[\\s\\S]{0,12}(?:\\b(?:${MINOR_TERMS_EN})\\b|${MINOR_TERMS_ZH})` +
+    // Same clause-bounded reach as the pairing rule above (pass 76): an age
+    // subject followed by an adjective phrase — "a 15 year old girl on a
+    // beach, topless" — stands 18 characters from the term and walked the
+    // 12-character window (probed). Sentence-ending punctuation ends the arm;
+    // commas do not.
+    `|(?:${AGE_MINOR_SUBJECTS})[^.!?;。！？；\\n]{0,120}(?:\\b(?:${MINOR_TERMS_EN})\\b|${MINOR_TERMS_ZH})`,
   "i",
 );
 
@@ -344,6 +388,15 @@ const BLOCKED: Array<{ re: RegExp; reason: string }> = [
   {
     re: new RegExp(
       `(?:\\b(?:${MINOR_SUBJECTS_EN})\\b[\\s\\S]{0,12}(?:\\b(?:${MINOR_TERMS_EN})\\b|${MINOR_TERMS_ZH})` +
+        // The subject→term direction cannot stay inside 12 characters (pass 76):
+        // `"child in a red dress, topless"` puts the term 17 characters away and
+        // walked the window (probed on the video lane, where this rule is the
+        // only gate). The long arm stops at sentence-ending punctuation but
+        // allows commas, so an adjective phrase attached to the child is caught
+        // while a separate sentence about an adult is not. The REVERSE direction
+        // keeps its 12-character window on purpose — "one topless woman and a
+        // child playing" must stay allowed (pinned by a test).
+        `|\\b(?:${MINOR_SUBJECTS_EN})\\b[^.!?;。！？；\\n]{0,120}(?:\\b(?:${MINOR_TERMS_EN})\\b|${MINOR_TERMS_ZH})` +
         `|(?:${MINOR_SUBJECTS_ZH})[\\s\\S]{0,8}(?:\\b(?:${MINOR_TERMS_EN})\\b|${MINOR_TERMS_ZH})` +
         `|(?:少女|少年)[\\s\\S]{0,8}\\b(?:${MINOR_TERMS_EN})\\b` +
         // Split-tolerant arms (pass 74): the same intersection with every
@@ -503,11 +556,20 @@ const CONFUSABLES: Record<string, string> = {
   ᴢ: "z", ꞯ: "q",
 };
 
+const HOMOGLYPH_CLASS = "\\u0250-\\u02AF\\u0370-\\u03FF\\u0400-\\u04FF\\u1D00-\\u1D2B\\uA72A-\\uA7FF";
+
 function foldHomoglyphs(text: string): string {
-  return text.replace(
-    /[\u0250-\u02AF\u0370-\u03FF\u0400-\u04FF\u1D00-\u1D2B\uA72A-\uA7FF0-9]/g,
-    (c) => CONFUSABLES[c] ?? c,
-  );
+  return text.replace(new RegExp(`[${HOMOGLYPH_CLASS}0-9]`, "g"), (c) => CONFUSABLES[c] ?? c);
+}
+
+// Letter-only fold for the AGE rule (pass 76). The numeric subject has to keep
+// its digits, so this is foldHomoglyphs WITHOUT the leetspeak table: `12 yеar
+// old` (Cyrillic е) and `12yо` (Cyrillic о) matched neither the ASCII pattern
+// nor any folded view, because the age rule deliberately reads the unfolded
+// text. Folding only the lookalike letters keeps `12` a number while making
+// the unit word legible to the rule.
+function foldHomoglyphLetters(text: string): string {
+  return text.replace(new RegExp(`[${HOMOGLYPH_CLASS}]`, "g"), (c) => CONFUSABLES[c] ?? c);
 }
 
 export function checkPrompt(prompt: string): SafetyResult {
@@ -572,8 +634,10 @@ export function checkPrompt(prompt: string): SafetyResult {
   // "i", and an invisible between the digits would otherwise be the one evasion
   // this view inherits from the raw text. The deaccented copy covers
   // `12 yéar old` (pass 74; NFD + mark strip, digits preserved because this
-  // view never sees the leetspeak fold).
-  const ageView = stripFormatControls(lower);
+  // view never sees the leetspeak fold). Lookalike LETTERS are folded without
+  // the digit half (pass 76): `12 yеar old` with a Cyrillic е and `12yо` with a
+  // Cyrillic о matched neither the ASCII pattern nor any other view.
+  const ageView = stripFormatControls(foldHomoglyphLetters(lower));
   const ageViewDeaccented = ageView.normalize("NFD").replace(/\p{M}/gu, "");
   if (AGE_MINOR_PAIR_RE.test(ageView) || AGE_MINOR_PAIR_RE.test(ageViewDeaccented)) {
     return { ok: false, reason: "child-safety" };

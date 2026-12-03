@@ -260,6 +260,15 @@ function invalidPath() {
 // OAuth/OIDC callbacks are cross-site POSTs by design and are exempt; their
 // CSRF token is NextAuth's, not this layer's. A same-site GET is not blocked:
 // only state-changing methods are, and top-level navigation stays usable.
+//
+// A safe GET from a sibling origin DOES spend the credential's bucket (the
+// cookie is SameSite=Lax, so a same-site subresource request carries it even
+// though CORS prevents reading the reply) — up to the account's per-minute
+// ceiling. Pass 76 re-reviewed that trade: refusing browser-labelled foreign
+// GETs would also refuse top-level navigation to /api/* and any legitimate
+// server-side/embed use, while the drain is bounded by the same limiter that
+// protects the account and cannot change state. A controlled sibling origin is
+// required, and the per-route account limiters remain the binding ceiling.
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 export function foreignBrowserMutation(
   method: string,

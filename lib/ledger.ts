@@ -691,6 +691,31 @@ export async function spendCreditsTx(
       ${GRANT_LOCK_ORDER}
       FOR UPDATE`,
   );
+  // Re-judge expiry AFTER the locks, in its own statement (pass 76). The
+  // filter above compares against `now()` — the TRANSACTION's start — and the
+  // scan node evaluates it before the LockRows node waits. A spend queued
+  // behind the expiry sweep, a refund or another spend past a grant's deadline
+  // therefore received the row as live and debited it: the sweep later found
+  // `remaining = 0` and could not reclaim what should have expired, while the
+  // comment above promises spendability ends at `expiresAt` itself. A fresh
+  // READ COMMITTED statement started after the wait is what sees the post-wait
+  // clock — the same rule pass 73 established for refundCreditsTx, which has
+  // the identical FOR UPDATE → volatile-clock trap.
+  if (rows.length > 0) {
+    const expiredRows = await tx.$queryRaw<Array<{ id: string }>>(
+      Prisma.sql`SELECT id FROM "CreditGrant"
+        WHERE id IN (${Prisma.join(rows.map((r) => r.id))})
+          AND "expiresAt" IS NOT NULL AND "expiresAt" <= clock_timestamp()`,
+    );
+    if (expiredRows.length > 0) {
+      const expired = new Set(expiredRows.map((r) => r.id));
+      // Keep the FIFO order; only rows that crossed their deadline while this
+      // transaction waited are dropped.
+      for (let i = rows.length - 1; i >= 0; i--) {
+        if (expired.has(rows[i].id)) rows.splice(i, 1);
+      }
+    }
+  }
   let needed = amount;
   const consumption: SpendConsumption[] = [];
   for (const r of rows) {

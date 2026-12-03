@@ -14,6 +14,7 @@ test-results/
 *.db-journal
 prisma/dev.db*
 designs/pixelduo/preview/
+research/
 research/darktest/
 data/
 backups/
