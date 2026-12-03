@@ -63,6 +63,11 @@ const ALLOWED = [
   "kindergarten classroom",
   "a preschool class",
   "a kid at the beach",
+  // A number between "under" and "age" is not the word "underage": the
+  // separated view used to erase digit runs into whitespace, so a benign
+  // age-gate prompt read as "under   age verification" and was refused.
+  "under 16 age verification",
+  "under 18 age gate",
 ];
 
 describe("pass 76 — the minor pairing catches ordinary phrasing and spellings", () => {

@@ -602,7 +602,18 @@ export function checkPrompt(prompt: string): SafetyResult {
   // split by an invisible character are still covered by the stripped view
   // above (`nud\u0001e` -> "nude").
   const plain = lower;
-  const separated = plain.replace(/[^\p{L}]+/gu, " ").replace(/\s+/g, " ").trim();
+  // Digit runs are kept as a non-letter TOKEN, not erased into whitespace
+  // (pass 76 follow-up). The collapse turned "under 16 age verification" into
+  // "under   age verification" — the exact spelling the underage rule refuses —
+  // so a benign age-gate prompt was blocked (probed; the same happened to
+  // "under 18 age gate"). A digit-based subject still cannot match any rule
+  // tested against this view (the reason the collapse exists): `0` is not a
+  // letter, so `12 year old` remains invisible here and is judged by the
+  // dedicated age pairing above.
+  const separated = plain
+    .replace(/[\p{N}]+|[^\p{L}]+/gu, (m) => (/\p{N}/u.test(m) ? " 0 " : " "))
+    .replace(/\s+/g, " ")
+    .trim();
   // Precomposed diacritics (pass 74). NFKC COMPOSES `o` + U+0301 into `ó`; it
   // does not fold the accent away, and no view stripped combining marks, so
   // `pórn`, `núde`, `séx`, `bômb`, `törture`, `child pórn` and `child nudé` all
