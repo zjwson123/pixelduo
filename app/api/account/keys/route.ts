@@ -116,9 +116,8 @@ export async function POST(req: Request) {
     }
     await refundPasswordReauth(user.email, req);
     // A mint already doomed by the active-key cap must not spend the second
-    // factor (pass 70): the transaction's cap check runs AFTER the code was
-    // verified and claimed, so a user at 10 keys with a lost authenticator
-    // burned a single-use backup code and received a 409 — no key, and one less
+    // factor (pass 70): a user at 10 keys with a lost authenticator would burn
+    // a single-use backup code and receive a 409 — no key, and one less
     // recovery code. The check is repeated under the transaction's lock below;
     // this is the cheap precondition, not the invariant.
     const activeBefore = await prisma.apiKey.count({ where: { userId, revokedAt: null } });
@@ -144,16 +143,27 @@ export async function POST(req: Request) {
       }
       // normalizeBackupCode(undefined) would throw a TypeError → masked 500.
       if (!body.token && !body.backupCode) return fail(new Error("2fa-code-required"));
-      // The TOTP branch claims the code: a code observed inside its ±1 step
-      // window must not also be able to mint a permanent credential.
-      const ok2 = body.token
-        ? verifyTotp(user.totpSecret, body.token) && (await claimTotpCode(userId, body.token))
-        : await useBackupCode(userId, body.backupCode!);
-      if (!ok2) {
-        await recordTwoFactorFailure(userId);
-        return fail(new Error("invalid-code"));
+      // The TOTP branch claims the code here: a code observed inside its ±1
+      // step window must not also be able to mint a permanent credential. The
+      // Redis claim cannot be transactional, but a TOTP code rotates every 30
+      // seconds, so a refused mint costs at most the current step.
+      if (body.token) {
+        const ok2 = verifyTotp(user.totpSecret, body.token) && (await claimTotpCode(userId, body.token));
+        if (!ok2) {
+          await recordTwoFactorFailure(userId);
+          return fail(new Error("invalid-code"));
+        }
+        await clearTwoFactorFailures(userId);
       }
-      await clearTwoFactorFailures(userId);
+      // A BACKUP code is deliberately not spent here (pass 77). It is a scarce,
+      // persistent recovery artifact, and everything between this line and the
+      // mint can still refuse — an sv rotation (password reset or revoke
+      // sessions, the remediation an owner runs after a suspected theft), a
+      // concurrent tab winning the tenth key, or a lock fault. Consuming it
+      // first burned one code per refusal, eventually leaving a TOTP-only
+      // account; pass 70 made erasure verify without spending for exactly this
+      // reason. It is spent inside the mint transaction below, which rolls the
+      // spend back with the mint whenever anything refuses.
     }
     // Cap active keys: unbounded creation bloats the table and each key adds
     // its own per-key v1 rate budget. Count-then-create is a TOCTOU, so it runs
@@ -191,6 +201,17 @@ export async function POST(req: Request) {
       const active = await tx.apiKey.count({ where: { userId, revokedAt: null } });
       if (active >= MAX_ACTIVE_KEYS) {
         throw new Error("too-many-keys: revoke one before creating another");
+      }
+      // Spend the backup code in the SAME transaction as the mint (pass 77).
+      // The CAS still makes it single-use; the rollback puts it back if anything
+      // below refuses. The failure counter is Redis and survives the rollback
+      // on purpose: the caller presented a wrong code.
+      if (user.totpEnabled && !body.token) {
+        if (!(await useBackupCode(userId, body.backupCode!, tx))) {
+          await recordTwoFactorFailure(userId);
+          throw new ApiError(400, "invalid-code");
+        }
+        await clearTwoFactorFailures(userId);
       }
       return createApiKey(userId, body.name ?? "default", fresh.sessionVersion, tx);
       // ADMIN_TX_OPTIONS is a LOCK WAIT budget, not an admin concern (pass 66):

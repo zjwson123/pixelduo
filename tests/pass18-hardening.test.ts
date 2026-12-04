@@ -174,10 +174,11 @@ describe("auth mail ceiling covers the abuse alert (pass 18)", () => {
     const alertKey = `loginalert:${email}`;
     redisKeys.push(verifyKey, alertKey);
 
-    // Total 3/hour → 2 to the volume stream, 1 to recovery (the pass-17 split).
+    // Total 3/hour → 1 to the volume stream, 1 to recovery and 1 to
+    // security-state notices (the pass-77 split; it was 2/1 before notices
+    // joined the ceiling).
     process.env.AUTH_MAIL_HOURLY_LIMIT = "3";
     await redis.del(verifyKey, alertKey);
-    expect(await reserveAuthMailSend("verify")).toBe(true);
     expect(await reserveAuthMailSend("verify")).toBe(true);
     expect(await reserveAuthMailSend("verify")).toBe(false);
 

@@ -65,6 +65,16 @@ export async function addCreditsTx(
   // Who caused the movement when that is not the row's user (see
   // LedgerEntry.actorId): the operator behind an ADJUST grant or clawback.
   actorId?: string | null,
+  // When the DECISION this row records was made, for the one caller whose
+  // decision can land on the other side of a boundary from its transaction
+  // (pass 77, the refund path). Left unset, the column's `@default(now())` is
+  // filled by Prisma's query engine from the PROCESS clock at statement
+  // execution, while cycleUsageTx compares that timestamp to deadlines on the
+  // DATABASE's clock; the refund path can also decide long after it began (a
+  // lock wait), so it passes the DB instant its verdict used. Leave it unset
+  // everywhere else: the write's own time is the right fact for an ordinary
+  // movement.
+  createdAt?: Date,
 ) {
   // Atomic DB-side increment. A read-modify-write here loses updates whenever
   // a grant (checkin/webhook/refund) races a concurrent spend that doesn't
@@ -86,7 +96,17 @@ export async function addCreditsTx(
   const balanceAfter = user.credits;
   if (balanceAfter < 0) throw new Error("insufficient-credits");
   return tx.ledgerEntry.create({
-    data: { userId, type, creditsDelta: delta, balanceAfter, refType, refId, note, actorId },
+    data: {
+      userId,
+      type,
+      creditsDelta: delta,
+      balanceAfter,
+      refType,
+      refId,
+      note,
+      actorId,
+      ...(createdAt ? { createdAt } : {}),
+    },
   });
 }
 
@@ -883,6 +903,25 @@ export async function refundCreditsTx(
       FROM "CreditGrant"
       WHERE id IN (${grantIds}) AND "userId" = ${userId}`,
   );
+  // The instant this refund is DECIDED, read after the lock wait (pass 77).
+  //
+  // `expired` above is judged by the DATABASE's clock in a fresh statement, and
+  // cycleUsageTx will later decide whether this refund belonged to the measured
+  // cycle by comparing LedgerEntry.createdAt to the funding grant's expiresAt.
+  // That column's `@default(now())` is filled by Prisma's query engine at
+  // statement-execution time — the PROCESS clock (probed: a row inserted 800ms
+  // into a transaction carried a timestamp 800ms after the transaction start,
+  // not the start), while every deadline it is compared against is the
+  // database's. On a skewed host the two timelines disagree by minutes (this
+  // workspace has measured ~15), so a refund decided just inside a boundary
+  // could be stamped outside it — or the reverse — and the next renewal's 30%
+  // carryover was computed against the wrong side: netting away quota that had
+  // been re-minted as replacement credits, or counting a post-boundary refund
+  // as unused quota. The refund ledger row is stamped with this DB instant so
+  // the measurement sees the boundary the verdict saw.
+  const decisionAt = (
+    await tx.$queryRaw<Array<{ now: Date }>>(Prisma.sql`SELECT clock_timestamp() AS now`)
+  )[0].now;
   // A carryover belongs to TWO orders: the one it was measured from (refId)
   // and the renewal whose cycle it is spent in (cycleOrderId / the legacy
   // shared-expiry resolution). A refund of either must stop the restore.
@@ -999,17 +1038,14 @@ export async function refundCreditsTx(
       // spendCreditsTx, runExpiry and the reminders, so minting it from the
       // app clock handed the host↔database skew to the credits' lifetime).
       //
-      // clock_timestamp() in its own statement, not dbNow() (pass 74): dbNow is
-      // `now()`, the TRANSACTION's start, which is the pre-wait instant pass 73
-      // replaced for the verdict above. This path is reachable after the
-      // transaction waited on a lock (another grant, the job row, the user row)
-      // — the vanished grant has no lock of its own — and minting the
-      // replacement from the pre-wait instant gives it a lease shortened by the
-      // wait, i.e. the same customer-loss shape pass 73 fixed, in the one
-      // sibling that still read it.
-      const fallbackInstant =
-        deadline ??
-        (await tx.$queryRaw<Array<{ now: Date }>>(Prisma.sql`SELECT clock_timestamp() AS now`))[0].now;
+      // The post-wait decision instant (pass 74; now read once above for the
+      // ledger stamp as well). dbNow is `now()`, the TRANSACTION's start, which
+      // is the pre-wait instant pass 73 replaced for the verdict above. This
+      // path is reachable after the transaction waited on a lock (another
+      // grant, the job row, the user row) — the vanished grant has no lock of
+      // its own — and minting the replacement from the pre-wait instant gives
+      // it a lease shortened by the wait.
+      const fallbackInstant = deadline ?? decisionAt;
       const expiresAt = new Date(fallbackInstant.getTime() + REFUND_REPLACEMENT_GRACE_MS);
       if (row?.graceExpired) {
         // Late beyond the grace: the credits' life ended at their deadline and
@@ -1141,7 +1177,9 @@ export async function refundCreditsTx(
     });
   }
   if (amount - notRestored > 0) {
-    await addCreditsTx(tx, userId, "REFUND", amount - notRestored, refType, refId, note);
+    // Stamped with the decision instant, not the transaction's BEGIN time: see
+    // decisionAt above and the cycleUsageTx predicate that reads it.
+    await addCreditsTx(tx, userId, "REFUND", amount - notRestored, refType, refId, note, null, decisionAt);
   }
 }
 

@@ -562,11 +562,11 @@ describe("configuration that used to be silently wrong (pass 16)", () => {
     const limitWas = process.env.AUTH_MAIL_HOURLY_LIMIT;
     process.env.AUTH_MAIL_HOURLY_LIMIT = "3";
     try {
-      // 3/hour total splits into 2 verification + 1 reset (lib/mail.ts). The
-      // split is the point: a signup flood spends the verification slice and
-      // cannot touch the recovery slice, so password reset keeps working while
-      // verification mails are being skipped.
-      expect(await reserveAuthMailSend("verify")).toBe(true);
+      // 3/hour total splits into 1 verification + 1 reset + 1 notice
+      // (lib/mail.ts; the notice slice is pass 77). The split is the point: a
+      // signup flood spends the verification slice and cannot touch the
+      // recovery slice, so password reset keeps working while verification
+      // mails are being skipped.
       expect(await reserveAuthMailSend("verify")).toBe(true);
       expect(await reserveAuthMailSend("verify")).toBe(false);
       expect(await reserveAuthMailSend("reset")).toBe(true);

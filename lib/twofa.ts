@@ -3,6 +3,7 @@ import QRCode from "qrcode";
 import { SignJWT, jwtVerify } from "jose";
 import { createHash, randomBytes } from "crypto";
 import Redis from "ioredis";
+import type { Prisma } from "@prisma/client";
 import { prisma } from "./prisma";
 import { isProductionRuntime } from "./runtime-env";
 
@@ -57,8 +58,18 @@ export function hashBackupCode(raw: string): string {
   return createHash("sha256").update(normalizeBackupCode(raw)).digest("hex");
 }
 
-export async function useBackupCode(userId: string, raw: string): Promise<boolean> {
-  const res = await prisma.backupCode.updateMany({
+// Spend one backup code. The optional client lets a caller consume the code in
+// the SAME transaction as the operation it authorizes (pass 77 — see the
+// key-mint route): if that operation later refuses, the rollback puts the code
+// back, which is the pass-70 erasure rule ("verify without spending, because
+// the operation can still fail") applied to the other multi-statement consumer.
+// The predicate is still a CAS, so concurrent callers cannot both spend it.
+export async function useBackupCode(
+  userId: string,
+  raw: string,
+  client: Prisma.TransactionClient | typeof prisma = prisma,
+): Promise<boolean> {
+  const res = await client.backupCode.updateMany({
     where: { userId, codeHash: hashBackupCode(raw), usedAt: null },
     data: { usedAt: new Date() },
   });

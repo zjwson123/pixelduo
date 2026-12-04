@@ -227,6 +227,11 @@ model Job {
   @@index([userId, createdAt])
   @@index([status, createdAt])
   @@index([mediaType, status, createdAt])
+  // The polling lane's claim (claimPollLane): status = 'polling' AND
+  // (nextAttemptAt IS NULL OR nextAttemptAt <= now()) ORDER BY nextAttemptAt
+  // LIMIT 1. None of the three indexes above can serve that range+sort, so
+  // every claim tick sorted the whole polling set (pass 77).
+  @@index([status, nextAttemptAt])
 }
 
 model Image {
@@ -247,6 +252,9 @@ model Image {
   // indexed, the url predicate was a filter over every row the user owns; this
   // is the same lookup Template solves with its @@index([img]).
   @@index([userId, createdAt])
+  // The admin console's unfiltered image list is ORDER BY createdAt DESC with
+  // skip/take; a userId-leading index cannot serve it (pass 77).
+  @@index([createdAt])
   @@index([userId, url])
   // reclaimStoredArtifact asks "did this job store this key?" on every failed
   // job's cleanup and every superseded extend clip. Without an index that was a
@@ -359,6 +367,9 @@ model Order {
   // userId and had no index on it at all, so an account hoarding junk pending
   // orders degraded those reads for every user into sequential scans.
   @@index([userId, createdAt])
+  // The admin console's order list is ORDER BY createdAt DESC with skip/take;
+  // a userId-leading index cannot serve it (pass 77).
+  @@index([createdAt])
   // Refund/dispute webhooks resolve an order by the provider's payment id
   // inside the webhook transaction (pass 41) — a sequential scan of a table that
   // grows with every checkout, on the one path a provider retries for days.
@@ -420,6 +431,9 @@ model Feedback {
   user User? @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([status, createdAt])
+  // The admin console's "all statuses" tab uses `where: {}` with ORDER BY
+  // createdAt DESC, which the status-leading index cannot serve (pass 77).
+  @@index([createdAt])
   @@index([userId])
   // Erasure scrub (pass 61): the closing operator's id is nulled on other
   // accounts' feedback rows; an unindexed scan here runs inside the erasure

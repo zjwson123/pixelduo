@@ -410,11 +410,14 @@ describe("pass 32 — the refund guard does not double-count this call's own res
     // while the two files run concurrently — leaving a live 24h-deadline grant
     // here would hand that file a foreign grant to race over.
     await prisma.creditGrant.delete({ where: { id: replacement.id } });
-    // And the shape the fix is: the fallback is the database's clock, read as
-    // its own post-wait statement, not dbNow() and not the app's. (The
-    // behavioral check above cannot see a clock that agrees today.)
+    // And the shape the fix is: the fallback is the database's clock, read as a
+    // post-wait statement, not dbNow() and not the app's. (The behavioral check
+    // above cannot see a clock that agrees today.) Since pass 77 that instant is
+    // read once as `decisionAt` — it also stamps the REFUND ledger row — and
+    // both the replacement lease and the stamp use it.
     const src = fs.readFileSync(path.join(__dirname, "..", "lib", "ledger.ts"), "utf8");
-    expect(src).toMatch(/deadline \?\?\s*\(await tx\.\$queryRaw<Array<\{ now: Date \}>>\(Prisma\.sql`SELECT clock_timestamp\(\) AS now`\)\)\[0\]\.now/);
+    expect(src).toMatch(/SELECT clock_timestamp\(\) AS now/);
+    expect(src).toMatch(/const fallbackInstant = deadline \?\? decisionAt;/);
     expect(src).not.toMatch(/deadline \?\? \(await dbNow\(tx\)\)/);
   }, 30_000);
 });

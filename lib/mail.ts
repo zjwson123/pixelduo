@@ -327,13 +327,26 @@ const DEFAULT_AUTH_MAIL_LIMIT = 300;
 // an attacker who wants to block recovery should have to spend the harder
 // reset-side budget to do it rather than the trivial register-side one.
 const RESET_MAIL_SHARE = 1 / 3;
+// Security-state notices get their own slice (pass 77). Before this, the 2FA
+// enabled/disabled notices and the password-changed notice called the mailer
+// directly and consumed NO budget: an attacker holding only the password could
+// sign in, enrol a TOTP they control, disable it, and repeat — about ten
+// notices a minute to the owner's mailbox (the routes allow 5/min each) without
+// moving the operator's AUTH_MAIL_HOURLY_LIMIT counter, spending the SMTP quota
+// the ceiling exists to protect. They cannot share the reset slice (that would
+// let a 2FA loop suppress password recovery) or the verify slice (a signup
+// flood would silence the one mail that announces an account takeover). A
+// sixth of the total is plenty for genuine state changes and small enough that
+// the flood is bounded.
+const NOTICE_MAIL_SHARE = 1 / 6;
 let lastAuthMailCapLog: Record<string, number> = {};
 
-export type AuthMailKind = "verify" | "reset";
+export type AuthMailKind = "verify" | "reset" | "notice";
 
 function authMailBudget(kind: AuthMailKind, total: number): number {
   const reset = Math.max(1, Math.floor(total * RESET_MAIL_SHARE));
-  return kind === "reset" ? reset : Math.max(1, total - reset);
+  const notice = Math.max(1, Math.floor(total * NOTICE_MAIL_SHARE));
+  return kind === "reset" ? reset : kind === "notice" ? notice : Math.max(1, total - reset - notice);
 }
 
 // Whether a stream's hourly budget still has room, read WITHOUT spending it.
@@ -418,10 +431,11 @@ export async function reserveAuthMailSend(kind: AuthMailKind): Promise<boolean> 
   // must not become a flood of its own.
   if (now - (lastAuthMailCapLog[kind] ?? 0) > AUTH_MAIL_WINDOW_MS) {
     lastAuthMailCapLog[kind] = now;
+    const noun = kind === "reset" ? "password reset" : kind === "notice" ? "security notice" : "verification";
     const message =
       `[mail] ${kind} mail ceiling reached (${limit}/hour${
         kind === "reset" ? "" : `, of a ${total}/hour total`
-      }) — ${kind === "reset" ? "password reset" : "verification"} mails are being skipped until the window rolls over`;
+      }) — ${noun} mails are being skipped until the window rolls over`;
     console.error(message);
     captureError(new Error(message), { scope: "auth-mail-ceiling", stream: kind, limit });
   }
@@ -565,6 +579,12 @@ export async function sendTwoFactorStateEmail(to: string, enabled: boolean): Pro
         "If this wasn't you, reset your password immediately and contact support.",
       ];
   try {
+    // The notice stream's hourly ceiling (pass 77). These notices used to go
+    // straight to the mailer: an account whose password an attacker holds can
+    // enable/disable 2FA about ten times a minute, so this endpoint pair was a
+    // mail flood that spent the operator's SMTP quota without touching the
+    // auth-mail ceiling. A skipped notice never fails the 2FA change itself.
+    if (!(await reserveAuthMailSend("notice"))) return;
     await getMailer().send(
       to,
       enabled
@@ -603,6 +623,11 @@ export async function sendPasswordChangedEmail(to: string): Promise<void> {
     "If this WASN'T you, someone who could read your email used a password-reset link. Use “Forgot password” to set a new password again immediately (that signs them out), and contact us if you cannot get back in.",
   ];
   try {
+    // Same notice stream as the 2FA mails (pass 77): a reset is already
+    // rate-limited, but the notice is a second mail per reset and must share
+    // the ceiling rather than spend the SMTP quota outside it. A skipped
+    // notice never fails the completed reset.
+    if (!(await reserveAuthMailSend("notice"))) return;
     await getMailer().send(
       to,
       "Your PixelDuo password was changed",

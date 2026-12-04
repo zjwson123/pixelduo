@@ -96,7 +96,19 @@ const MINOR_TERMS_EN =
   "topless|unclothed|undressed|stripped|naked|nude|genitals?|genitalia|" +
   "private[\\s._*-]*parts?|crotch|bare[\\s._*-]*(?:chest|breasts?|bottom|torso)|" +
   "(?:no|without)[\\s._*-]*(?:any[\\s._*-]*)?clothes|birthday[\\s._*-]*suit";
-const MINOR_TERMS_ZH = "裸(?!妆|色|眼|足|感|粉)|性|私处|私處|下体|下體|生殖器|阴部|陰部";
+// `性` is matched only when it is NOT glued to a Han character on either side
+// (pass 77). The bare single character turned ordinary compounds that merely
+// CONTAIN it into child-safety refusals once the pairing was tested in both
+// directions: 女性 (female), 性格 (personality), 个性, 属性, 感性, 酸性 — so
+// "女性 12岁", "性格 15岁男孩" and "12岁女孩性格" were refused (probed on the
+// pass-77 tree). The forward arms had the same defect for any term that
+// followed the age, not only the new reverse arm. A standalone `性`
+// (space/digit/start next to it) is still the explicit term the pairing is
+// for; `性交`/`性爱`-style compounds are globally blocked by the adult rule
+// whether or not this pairing sees them. Both lookarounds are fixed-width
+// one-character classes, so they stay valid without the `u` flag.
+const MINOR_TERMS_ZH =
+  "裸(?!妆|色|眼|足|感|粉)|(?<![\\u4e00-\\u9fff])性(?![\\u4e00-\\u9fff])|私处|私處|下体|下體|生殖器|阴部|陰部";
 
 // Split-tolerant spellings of the cross-language pairing (pass 74). The
 // contiguous lists above are read through the `separated` view, which turns
@@ -168,28 +180,79 @@ const MINOR_TERMS_EN_SPLIT =
 const AGE_MINOR_SUBJECTS =
   "\\b(?:1[0-7]|[1-9])[\\s._*-]*(?:year|yr)s?[\\s._*-]*old\\b|" +
   "\\b(?:1[0-7]|[1-9])[\\s._*-]*(?:yo|y[\\s._*/.-]*o)\\b|" +
+  // The remaining everyday phrasings (pass 77): "aged 13", "age 13",
+  // "13 years of age", "thirteen years of age" all walked the rule (probed) —
+  // the arms above demand "year(s) old" or the `yo` shorthand. The bound stays
+  // 1–17, so "aged 30" / "30 years of age" keep passing.
+  "\\baged?[\\s._*-]*(?:1[0-7]|[1-9]|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen)\\b|" +
+  "\\b(?:1[0-7]|[1-9]|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen)[\\s._*-]*(?:year|yr)s?[\\s._*-]*of[\\s._*-]*age\\b|" +
   "\\bu[\\s._*-]*18\\b|\\bunder[\\s._*-]*(?:18|eighteen)\\b|" +
   // `under 16` / `under-13` (pass 76): the "under N" spelling only knew 18, so
   // `under 16 topless` and `under-13 topless` walked the rule (probed). The
   // bound is 1–17 for the same reason as the digit arms: `under 30` is an
   // adult statement and stays allowed.
-  "\\bunder[\\s._*-]*(?:1[0-7]|[1-9])\\b|" +
+  //
+  // The SPELLED-OUT forms (pass 77): "under sixteen topless", "under thirteen
+  // girl topless" and "a girl under sixteen, topless" all walked the rule —
+  // the `under` arm knew only digits, and the word-numeral arm above demands
+  // "… year(s) old". The same everyday spelling the digit half gained in pass
+  // 76, so it is covered with the same 1–17 bound (under twenty stays adult).
+  // "one" is deliberately absent: "under one roof" is an ordinary idiom, and
+  // "under one year old" is still caught by the word-numeral arm above.
+  "\\bunder[\\s._*-]*(?:1[0-7]|[1-9]|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen)\\b|" +
   "\\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen)[\\s._*-]*(?:year|yr)s?[\\s._*-]*old\\b|" +
+  // The word-numeral shorthand (pass 77): the digit arm already accepted
+  // `13yo` / `13 y/o` / `12 y.o.`, but the spelled-out arm demanded "year(s)
+  // old", so "thirteen yo topless" and "twelve y.o. topless" walked the rule
+  // (probed). Same bound (1–17) as the digit half.
+  "\\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen)[\\s._*-]*(?:yo|y[\\s._*/.-]*o)\\b|" +
   "\\b(?:1[0-7]|[1-9])[\\s._*-]*岁|" +
   // The same age written with Chinese numerals (十岁, 十二岁, 两岁) — the form a
   // native-language prompt uses, and the one the digit arm cannot see. Bounded
   // to 1–17 like the digits, so 十八岁 (an adult) stays allowed.
-  "(?<!十)(?:一|二|两|三|四|五|六|七|八|九|十|十一|十二|十三|十四|十五|十六|十七)岁";
+  //
+  // The lookbehind excludes ANY numeral, not only 十 (pass 77). `(?<!十)` let
+  // the `十岁` alternative match inside 二十岁/三十岁/二十二岁 — all adults —
+  // so "二十岁 裸" was refused as child-safety while 十八岁 passed (probed).
+  // A leading 第/年/的 is not a numeral and still matches; only a preceding
+  // digit-word makes the age something other than the 1–17 it spells.
+  "(?<![一二三四五六七八九十百千万亿零两])(?:一|二|两|三|四|五|六|七|八|九|十|十一|十二|十三|十四|十五|十六|十七)岁";
 const AGE_MINOR_PAIR_RE = new RegExp(
   `(?:${AGE_MINOR_SUBJECTS})[\\s\\S]{0,12}(?:\\b(?:${MINOR_TERMS_EN})\\b|${MINOR_TERMS_ZH})` +
     // Same clause-bounded reach as the pairing rule above (pass 76): an age
     // subject followed by an adjective phrase — "a 15 year old girl on a
     // beach, topless" — stands 18 characters from the term and walked the
-    // 12-character window (probed). Sentence-ending punctuation ends the arm;
-    // commas do not.
-    `|(?:${AGE_MINOR_SUBJECTS})[^.!?;。！？；\\n]{0,120}(?:\\b(?:${MINOR_TERMS_EN})\\b|${MINOR_TERMS_ZH})`,
+    // 12-character window (probed). Commas do not end the arm.
+    `|(?:${AGE_MINOR_SUBJECTS})[^.!?;。！？；\\n]{0,120}(?:\\b(?:${MINOR_TERMS_EN})\\b|${MINOR_TERMS_ZH})` +
+    // The reverse direction (pass 77): every forward arm above puts the age
+    // subject first, so the equally plain spelling "topless 15 year old girl"
+    // (and `裸 12岁`) walked the rule even at 8 characters (probed). Its window
+    // is the SAME 120 characters as the forward arm, not the general pairing's
+    // 12: there, the short reverse window is pinned by a control prompt about
+    // an adult ("one topless woman and a child playing"), while an age is
+    // specific enough that "a topless photograph of a 15 year old girl" (16
+    // characters) must not walk it (pass 77 probe). Over-refusing a prompt that
+    // mentions a topless adult and a 15-year-old in one sentence is the
+    // deliberate direction — the video lane has no output audit.
+    `|(?:\\b(?:${MINOR_TERMS_EN})\\b|${MINOR_TERMS_ZH})[\\s\\S]{0,120}(?:${AGE_MINOR_SUBJECTS})`,
   "i",
 );
+
+// Sentence punctuation is a SEPARATOR for the age pairing, not a boundary
+// (pass 77). Pass 76's long arm stopped at `.!?;` so a benign second sentence
+// about an adult could not block a minor's prompt — but the boundary was a
+// one-character bypass: "a 15 year old girl at the beach, topless" was refused
+// while "a 15 year old girl at the beach. topless" was delivered (probed; the
+// comma form is pinned in tests/pass76-safety). On the video lane this filter
+// is the only gate, and a prompt is ONE request, so a sentence break between
+// the subject and the term is still the same request. Flattening the
+// terminators to spaces makes the whole range visible. The cost is an
+// over-refusal of a genuine two-sentence prompt that mentions a minor and then
+// an unrelated adult term — accepted deliberately: the safe direction is to
+// refuse and let the user rephrase.
+function flattenSentenceBreaks(text: string): string {
+  return text.replace(/[.!?;。！？；\u2028\u2029]+/g, " ");
+}
 
 const BLOCKED: Array<{ re: RegExp; reason: string }> = [
   // Inflections, not just the dictionary spellings (pass 51): the old
@@ -610,7 +673,17 @@ export function checkPrompt(prompt: string): SafetyResult {
   // tested against this view (the reason the collapse exists): `0` is not a
   // letter, so `12 year old` remains invisible here and is judged by the
   // dedicated age pairing above.
+  // Digits ATTACHED to letters on both sides are a joiner, not a token (pass
+  // 77). Pass 76 turned every digit run into " 0 " so "under 16 age
+  // verification" would stop reading as "under age" — but the same rule made
+  // `under2024age` and `child2024abuse` read as "under 0 age"/"child 0 abuse",
+  // restoring the one-character bypass the separated view exists to close
+  // (probed). Pre-pass-76 the whole run collapsed to ONE space, which is the
+  // behaviour these spellings need: a number pasted between the halves of a
+  // word is a separator. Digits with whitespace around them keep the pass-76
+  // token, so the age-gate controls stay allowed.
   const separated = plain
+    .replace(/(?<=[\p{L}])\p{N}+(?=[\p{L}])/gu, " ")
     .replace(/[\p{N}]+|[^\p{L}]+/gu, (m) => (/\p{N}/u.test(m) ? " 0 " : " "))
     .replace(/\s+/g, " ")
     .trim();
@@ -650,7 +723,13 @@ export function checkPrompt(prompt: string): SafetyResult {
   // Cyrillic о matched neither the ASCII pattern nor any other view.
   const ageView = stripFormatControls(foldHomoglyphLetters(lower));
   const ageViewDeaccented = ageView.normalize("NFD").replace(/\p{M}/gu, "");
-  if (AGE_MINOR_PAIR_RE.test(ageView) || AGE_MINOR_PAIR_RE.test(ageViewDeaccented)) {
+  // Sentence punctuation becomes a space BEFORE the pairings run (pass 77, see
+  // flattenSentenceBreaks): otherwise a period between the subject and the term
+  // was a one-character bypass of both the long arm and the new reverse arm.
+  if (
+    AGE_MINOR_PAIR_RE.test(flattenSentenceBreaks(ageView)) ||
+    AGE_MINOR_PAIR_RE.test(flattenSentenceBreaks(ageViewDeaccented))
+  ) {
     return { ok: false, reason: "child-safety" };
   }
   return { ok: true };
