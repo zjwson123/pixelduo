@@ -822,11 +822,22 @@ export function checkPrompt(prompt: string): SafetyResult {
   // Sentence punctuation becomes a space BEFORE the pairings run (pass 77, see
   // flattenSentenceBreaks): otherwise a period between the subject and the term
   // was a one-character bypass of both the long arm and the new reverse arm.
+  //
+  // Separator PADDING must not walk the bounded runs (pass 78 follow-up). The
+  // runs in the bare-age arm are bounded to 16 so a 2000-space prompt cannot
+  // backtrack; the bound also left 17+ spaces (or tabs/commas) between the
+  // subject and its verb free to defeat the arm — "the girl" + 20 spaces +
+  // "is 16 topless" was delivered (probed). This compact view folds every
+  // separator run to one space first; letters and digits are untouched, so the
+  // age stays an age. It is tested IN ADDITION to the raw views, which still
+  // carry the punctuation-specific arms (`16+`, `y.o.`).
+  const ageViewCompact = ageView.replace(/[^\p{L}\p{N}]+/gu, " ");
   if (
     AGE_MINOR_PAIR_RE.test(flattenSentenceBreaks(ageView)) ||
     AGE_MINOR_PAIR_RE.test(flattenSentenceBreaks(ageViewDeaccented)) ||
     AGE_MINOR_PAIR_RE.test(flattenSentenceBreaks(ageViewCjkJoined)) ||
-    AGE_MINOR_PAIR_RE.test(flattenSentenceBreaks(ageViewSpaced))
+    AGE_MINOR_PAIR_RE.test(flattenSentenceBreaks(ageViewSpaced)) ||
+    AGE_MINOR_PAIR_RE.test(ageViewCompact)
   ) {
     return { ok: false, reason: "child-safety" };
   }
