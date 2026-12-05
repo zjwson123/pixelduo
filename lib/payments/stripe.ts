@@ -196,6 +196,11 @@ export class StripeProvider implements PaymentProvider {
       // The route subtracts the reversed ones from the snapshot's cumulative
       // total instead of having to ignore the whole snapshot.
       let refundEntries: Array<{ id: string; amountUsd: number; status?: string }> | undefined;
+      // Stripe pages `charge.refunds.data` (10 by default) and says so with
+      // `has_more`. A truncated list is not the snapshot's whole truth (pass 78
+      // review): a reversed refund outside the page cannot be subtracted or
+      // recognised as reversed, so the route must not trust the snapshot.
+      let refundListTruncated: boolean | undefined;
       let disputedAmountUsd: number | undefined;
       // The dispute's id travels with the counted amount so the route can check
       // it against the reinstatement markers: Stripe does not guarantee event
@@ -245,9 +250,19 @@ export class StripeProvider implements PaymentProvider {
         // amounts, pass 71) are what let the route tell a current snapshot from
         // a stale one. Absent on relay-shaped payloads, which keeps the old
         // behaviour.
-        const refundList = (
-          obj as { refunds?: { data?: Array<{ id?: unknown; amount?: unknown; status?: unknown }> } }
-        ).refunds?.data;
+        const refundsObject = (
+          obj as {
+            refunds?: {
+              data?: Array<{ id?: unknown; amount?: unknown; status?: unknown }>;
+              has_more?: unknown;
+            };
+          }
+        ).refunds;
+        const refundList = refundsObject?.data;
+        // A truncated page is the truth about the refunds it SHOWS, not about
+        // the charge (pass 78 review). The route needs this to know that a
+        // reversal outside the page may be missing from its correction.
+        if (typeof refundsObject?.has_more === "boolean") refundListTruncated = refundsObject.has_more;
         if (Array.isArray(refundList)) {
           refundIds = refundList
             .map((r) => (typeof r?.id === "string" ? r.id : null))
@@ -394,6 +409,7 @@ export class StripeProvider implements PaymentProvider {
         refundCumulativeUsd,
         refundIds,
         refundEntries,
+        refundListTruncated,
         disputedAmountUsd,
         disputeId,
         reinstatedAmountUsd,

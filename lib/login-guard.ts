@@ -393,13 +393,15 @@ export function refundPasswordReauth(email: string, req: Request): Promise<void>
 // drained is what makes the CEILINGED verify and reset streams start answering
 // "sent" while sending nothing.
 //
-// Pulled from the same stream as verification rather than given a fourth share
-// of its own: a ceiling with a bucket per sender is not a ceiling. It cannot
-// hijack that stream either — firing once costs the attacker 25 counted
-// failures spread over at least three source IPs (the per-(email,IP) cap is 10),
-// which is far more expensive than the one request the register route charges
-// for the same slot, so this adds no cheaper way to silence verification than
-// the one that already existed.
+// It rides the NOTICE stream (pass 78 review), not the verification one. Pass
+// 77 split the ceiling precisely because a signup flood must not be able to
+// silence the mail that announces an account takeover — and this alert is that
+// mail. Left on `verify`, 15 source addresses at REGISTER_RATE_LIMIT (10/hour)
+// exhausted the default 150/hour verification slice, after which this path
+// returned before sending while the attacker password-sprayed. The notice slice
+// is the one whose own rationale names this attack; its per-recipient claim
+// (lib/mail.ts) bounds the repeats an alert costs to one slot per address, and
+// this function's own `loginalert:` flag already allows one mail/hour/address.
 export async function alertLoginAbuse(email: string): Promise<boolean> {
   if ((await loginFailures(email)) < MAX_EMAIL_FAILURES) return false;
   const key = `loginalert:${email.toLowerCase()}`;
@@ -420,7 +422,7 @@ export async function alertLoginAbuse(email: string): Promise<boolean> {
   // after the alert fires would leak one slot per attempt through the retry. The
   // cost is that an alert suppressed by an exhausted ceiling is not retried
   // within the hour — the same treatment every other ceilinged mail gets.
-  if (!(await reserveAuthMailSend("verify"))) return false;
+  if (!(await reserveAuthMailSend("notice"))) return false;
   const failures = await loginFailures(email);
   try {
     // The deployment's own origin, via the same helper every other mail body

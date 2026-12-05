@@ -41,6 +41,12 @@ export class MockProvider implements PaymentProvider {
         fullRefund?: boolean;
         refundAmountUsd?: number;
         refundCumulativeUsd?: number;
+        // The snapshot detail the Stripe verifier extracts (pass 71/78). Carried
+        // through so the route's stale/truncated-snapshot correction is
+        // reachable from tests without faking a signed Stripe delivery.
+        refundIds?: string[];
+        refundEntries?: Array<{ id?: unknown; amountUsd?: unknown; status?: unknown }>;
+        refundListTruncated?: boolean;
         disputedAmountUsd?: number;
         disputeId?: string;
         reinstatedAmountUsd?: number;
@@ -89,6 +95,20 @@ export class MockProvider implements PaymentProvider {
         fullRefund: typeof body.fullRefund === "boolean" ? body.fullRefund : undefined,
         refundAmountUsd: typeof body.refundAmountUsd === "number" ? body.refundAmountUsd : undefined,
         refundCumulativeUsd: typeof body.refundCumulativeUsd === "number" ? body.refundCumulativeUsd : undefined,
+        refundIds: Array.isArray(body.refundIds)
+          ? body.refundIds.filter((id): id is string => typeof id === "string" && id.length > 0 && id.length <= 200)
+          : undefined,
+        refundEntries: Array.isArray(body.refundEntries)
+          ? body.refundEntries
+              .map((r) => ({
+                id: typeof r?.id === "string" ? r.id : "",
+                amountUsd: typeof r?.amountUsd === "number" ? r.amountUsd : Number.NaN,
+                status: typeof r?.status === "string" ? r.status : undefined,
+              }))
+              .filter((r) => r.id !== "" && Number.isFinite(r.amountUsd))
+          : undefined,
+        refundListTruncated:
+          typeof body.refundListTruncated === "boolean" ? body.refundListTruncated : undefined,
         disputedAmountUsd: typeof body.disputedAmountUsd === "number" ? body.disputedAmountUsd : undefined,
         disputeId: typeof body.disputeId === "string" ? body.disputeId : undefined,
         reinstatedAmountUsd:

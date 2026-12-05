@@ -1,6 +1,7 @@
 import nodemailer, { type Transporter } from "nodemailer";
 import fs from "fs";
 import path from "path";
+import { createHash } from "crypto";
 import { captureError } from "./observability";
 import { quoteUntrusted, singleLine } from "./untrusted-text";
 import { isProductionRuntime, usableUrl } from "./runtime-env";
@@ -442,6 +443,38 @@ export async function reserveAuthMailSend(kind: AuthMailKind): Promise<boolean> 
   return false;
 }
 
+// Reserve one security-notice send for one RECIPIENT (pass 78 review).
+//
+// The notice slice is one global counter, so before this a single account could
+// exhaust it by looping its own 2FA enable/disable (about ten notices a minute
+// through the two routes) and a victim's "2FA was enabled" / "password was
+// changed" notice was then silently skipped — the one mail that tells an owner
+// their account moved under them. Per-address fairness closes the cheap version:
+// one address can take at most one slot of the slice per window, so exhausting
+// it needs that many distinct addresses.
+//
+// Order matters. The global availability is PEEKED first: a full bucket must
+// not spend the address's claim, or a victim toggled once during an unrelated
+// flood would have no claim left for the rest of the hour. The address claim is
+// then taken (1/hour) and only then is the global slot reserved. The peek and
+// the reserve can race, and a lost race burns the address's claim without a
+// mail — a one-request window that is cheaper than the alternative (repeated
+// toggles spending the global slot each time and re-opening the exhaustion).
+//
+// The key is hashed: it is a mailbox in a shared Redis, and the counter needs no
+// identity — the same reasoning as lib/feedback-meta's submission fingerprint.
+function noticeAddressKey(to: string): string {
+  const hash = createHash("sha256").update(to.trim().toLowerCase()).digest("hex");
+  return `authmail:notice:addr:${hash.slice(0, 24)}`;
+}
+
+export async function reserveNoticeSend(to: string): Promise<boolean> {
+  if (!(await authMailBudgetAvailable("notice"))) return false;
+  const claimed = await rateLimit(noticeAddressKey(to), 1, AUTH_MAIL_WINDOW_MS);
+  if (!claimed.ok) return false;
+  return reserveAuthMailSend("notice");
+}
+
 async function sendSafely(to: string, subject: string, text: string, html?: string): Promise<void> {
   try {
     await deliver(to, subject, text, html);
@@ -579,12 +612,15 @@ export async function sendTwoFactorStateEmail(to: string, enabled: boolean): Pro
         "If this wasn't you, reset your password immediately and contact support.",
       ];
   try {
-    // The notice stream's hourly ceiling (pass 77). These notices used to go
-    // straight to the mailer: an account whose password an attacker holds can
-    // enable/disable 2FA about ten times a minute, so this endpoint pair was a
-    // mail flood that spent the operator's SMTP quota without touching the
-    // auth-mail ceiling. A skipped notice never fails the 2FA change itself.
-    if (!(await reserveAuthMailSend("notice"))) return;
+    // The notice stream's hourly ceiling (pass 77) with per-recipient fairness
+    // (pass 78 review). These notices used to go straight to the mailer: an
+    // account whose password an attacker holds can enable/disable 2FA about ten
+    // times a minute, so this endpoint pair was a mail flood that spent the
+    // operator's SMTP quota without touching the auth-mail ceiling. The
+    // per-address claim is what stops that same loop from consuming the whole
+    // slice and silencing another account's warning. A skipped notice never
+    // fails the 2FA change itself.
+    if (!(await reserveNoticeSend(to))) return;
     await getMailer().send(
       to,
       enabled
@@ -623,11 +659,12 @@ export async function sendPasswordChangedEmail(to: string): Promise<void> {
     "If this WASN'T you, someone who could read your email used a password-reset link. Use “Forgot password” to set a new password again immediately (that signs them out), and contact us if you cannot get back in.",
   ];
   try {
-    // Same notice stream as the 2FA mails (pass 77): a reset is already
-    // rate-limited, but the notice is a second mail per reset and must share
-    // the ceiling rather than spend the SMTP quota outside it. A skipped
-    // notice never fails the completed reset.
-    if (!(await reserveAuthMailSend("notice"))) return;
+    // Same notice stream and per-recipient claim as the 2FA mails (pass 77;
+    // per-address in pass 78 review): a reset is already rate-limited, but the
+    // notice is a second mail per reset and must share the ceiling rather than
+    // spend the SMTP quota outside it. A skipped notice never fails the
+    // completed reset.
+    if (!(await reserveNoticeSend(to))) return;
     await getMailer().send(
       to,
       "Your PixelDuo password was changed",

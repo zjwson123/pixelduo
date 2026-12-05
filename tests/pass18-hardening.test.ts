@@ -169,16 +169,22 @@ describe("auth mail ceiling covers the abuse alert (pass 18)", () => {
     const email = `p18-alert-${stamp}@test.dev`;
     const limitWas = process.env.AUTH_MAIL_HOURLY_LIMIT;
     const verifyKey = "rl:authmail:verify";
+    // Pass 78 review: the alert rides the NOTICE stream (a signup flood filled
+    // the verify slice and silenced takeover alerts), so the counter this case
+    // must exhaust is the notice one. Clear it explicitly: an earlier case in
+    // this file, or a previous local run, may already have spent it — which
+    // would make the suppression assertion pass for the wrong reason.
+    const noticeKey = "rl:authmail:notice";
     // login-guard writes this one through its own client, so it carries no `rl:`
     // prefix (that prefix belongs to lib/rate-limit's limiter).
     const alertKey = `loginalert:${email}`;
-    redisKeys.push(verifyKey, alertKey);
+    redisKeys.push(verifyKey, noticeKey, alertKey);
 
     // Total 3/hour → 1 to the volume stream, 1 to recovery and 1 to
     // security-state notices (the pass-77 split; it was 2/1 before notices
     // joined the ceiling).
     process.env.AUTH_MAIL_HOURLY_LIMIT = "3";
-    await redis.del(verifyKey, alertKey);
+    await redis.del(verifyKey, noticeKey, alertKey);
     expect(await reserveAuthMailSend("verify")).toBe(true);
     expect(await reserveAuthMailSend("verify")).toBe(false);
 
@@ -199,18 +205,23 @@ describe("auth mail ceiling covers the abuse alert (pass 18)", () => {
     // Pre-fix: called the mailer directly, so the deployment's only brake on
     // SMTP spend and sender reputation did not apply to it at all — N attacked
     // addresses meant N alarming mails an hour, and the shared quota they
-    // drained is what the verify/reset streams' ceiling is protecting.
+    // drained is what the verify/reset streams' ceiling is protecting. The
+    // notice slice is spent first, exactly as a flood of other notices would.
+    expect(await reserveAuthMailSend("notice")).toBe(true);
+    expect(await reserveAuthMailSend("notice")).toBe(false);
     expect(await alertLoginAbuse(email)).toBe(false);
     expect(sent).toBe(0);
 
     // ...and it is not simply disabled: with budget available it still fires.
+    // The alert flag is cleared too — the refused attempt above claimed it
+    // before the ceiling refused, which is the documented no-retry treatment.
     process.env.AUTH_MAIL_HOURLY_LIMIT = "3000";
-    await redis.del(verifyKey, alertKey);
+    await redis.del(verifyKey, noticeKey, alertKey);
     expect(await alertLoginAbuse(email)).toBe(true);
     expect(sent).toBe(1);
 
     _setMailerForTests(null);
-    await redis.del(verifyKey, alertKey);
+    await redis.del(verifyKey, noticeKey, alertKey);
     if (limitWas === undefined) delete process.env.AUTH_MAIL_HOURLY_LIMIT;
     else process.env.AUTH_MAIL_HOURLY_LIMIT = limitWas;
   }, 30_000);

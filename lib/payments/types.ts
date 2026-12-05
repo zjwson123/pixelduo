@@ -61,6 +61,16 @@ export interface PaymentWebhookEvent {
   // per-refund amounts (a relay-shaped delivery); the route then ignores a
   // snapshot naming ANY reversed refund.
   refundEntries?: Array<{ id: string; amountUsd: number; status?: string }>;
+  // For "refunded": the snapshot's refund list was TRUNCATED (Stripe's
+  // `refunds.has_more`, pass 78 review). Stripe returns at most 10 refunds in
+  // `charge.refunds.data`; a charge can carry more. Without this flag the route
+  // treats the returned page as the whole snapshot, so a reversed refund that
+  // falls outside it is neither subtracted from the cumulative total nor seen
+  // by the all-reversed check — the stale total goes in through GREATEST() and
+  // revokes credits/tier for money the merchant kept. When true the route
+  // cannot measure the snapshot and takes the conservative reading (ignore it
+  // if the order has ANY reversed refund marker).
+  refundListTruncated?: boolean;
   // For "refunded": the amount of a chargeback/dispute, also cumulative per
   // charge (Stripe's charge.dispute.created). It lives in its own order column
   // because a dispute is not a refund: Stripe reports refunds cumulatively and

@@ -43,6 +43,18 @@ const SECRET_PATTERNS: Array<RegExp> = [
   // shipped the end user's address to a third party (pass 41). Matched
   // anywhere, because the shapes this app produces are all bare addresses.
   /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g,
+  // A next-auth session JWT (pass 78). The cookie header, a breadcrumb, a
+  // span attribute or an uncaught error can carry the raw token; it is a full
+  // session credential until `sessionVersion` is bumped, so its shape is a
+  // secret even when no `Bearer`/`sk-` prefix precedes it. JWS and JWE both
+  // start with a base64url `{"…` (eyJ…) segment followed by more segments.
+  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]{8,}){0,4}/g,
+  // The session/CSRF/OAuth cookies by their names (pass 78). A cookie header
+  // is `<name>=<value>; <name>=<value>`, so the value is not bounded by \b and
+  // cannot be caught by the JWT rule when it is short (the CSRF token) or when
+  // it is a callback-url value. Only the names this app and next-auth actually
+  // issue are masked; the bearer of the name is the secret.
+  /(?:__(?:Host|Secure)-)?(?:next-auth|authjs)\.[A-Za-z0-9_.-]+=[^;\s]*/gi,
 ];
 
 // Secret VALUES, not only secret shapes (pass 52). The patterns above recognise

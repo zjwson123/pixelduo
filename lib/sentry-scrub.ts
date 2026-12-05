@@ -49,6 +49,16 @@ const SENSITIVE_QUERY_PARAM =
 // this app supports, and the same shape is what maskSecretUrl masks.
 const SENSITIVE_PATH_TOKEN = /(\/hook\/)[A-Za-z0-9_-]{20,}/gi;
 
+// Token SHAPES that need no parameter name (pass 78). The structural request
+// strip below covers `event.request`, but the same token rides in breadcrumbs,
+// span attributes, extra contexts and exception messages — and the edge and
+// browser configs pass no `redactValue`, so the value-shaped vendor rules in
+// lib/redact.ts do not run there. A next-auth session JWT is a full session
+// credential (valid until sessionVersion is bumped), and the CSRF/state
+// cookies are credentials too; both are masked wherever they appear.
+const SENSITIVE_TOKEN_SHAPE = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]{8,}){0,4}/g;
+const SENSITIVE_COOKIE_PAIR = /(?:__(?:Host|Secure)-)?(?:next-auth|authjs)\.[A-Za-z0-9_.-]+=[^;\s]*/gi;
+
 // Depth/size bounds: an event is small, but this runs on every event and must
 // never be the reason a report is lost or a process is slowed.
 const MAX_DEPTH = 8;
@@ -64,7 +74,9 @@ function scrubString(value: string, redactValue?: (text: string) => string): str
   const masked = redactValue ? redactValue(value) : value;
   return masked
     .replace(SENSITIVE_QUERY_PARAM, "$1$2[Filtered]")
-    .replace(SENSITIVE_PATH_TOKEN, "$1[Filtered]");
+    .replace(SENSITIVE_PATH_TOKEN, "$1[Filtered]")
+    .replace(SENSITIVE_TOKEN_SHAPE, "[Filtered]")
+    .replace(SENSITIVE_COOKIE_PAIR, "[Filtered]");
 }
 
 function scrubValue(
@@ -92,12 +104,74 @@ function scrubValue(
   return value;
 }
 
+// Request fields that are credentials or identity, removed STRUCTURALLY rather
+// than by value pattern (pass 78).
+//
+// The SDK's RequestData integration attaches the whole normalized request to an
+// event: `request.data` is the raw request body (a JSON password/token matches
+// no value-shaped rule), `request.cookies` is every cookie parsed out, and
+// `request.headers` keeps `cookie`/`authorization` verbatim — the next-auth
+// session JWT is a full session credential. `sendDefaultPii` being unset does
+// NOT remove these: with it unset the SDK's data-collection defaults still say
+// `include.data = true` ("always attach body data that's already on the
+// scope") and `requestData.headers = headers` is built without the key filter
+// that span attributes get. The server config disables body capture at the
+// source (maxIncomingRequestBodySize: "none"); this is the layer that also
+// covers the edge runtime, the browser events and transaction spans.
+//
+// Headers are matched case-insensitively because HTTP header names are.
+const REQUEST_SECRET_HEADERS = new Set([
+  "cookie",
+  "set-cookie",
+  "authorization",
+  "proxy-authorization",
+  "x-api-key",
+  "x-auth-token",
+  "x-real-ip",
+  "x-forwarded-for",
+  "forwarded",
+]);
+
+// Key-based removal for span attributes, where the same body rides as
+// `http.request.body.data` (addNormalizedRequestDataToSpan adds it
+// unconditionally, so a transaction must not keep it either).
+const REQUEST_BODY_ATTR = "http.request.body.data";
+
+function stripRequestSecrets(event: unknown): void {
+  if (event === null || typeof event !== "object") return;
+  const root = event as { request?: unknown; spans?: unknown[] };
+  const req = root.request;
+  if (req !== null && typeof req === "object") {
+    const request = req as { data?: unknown; cookies?: unknown; headers?: unknown };
+    delete request.data;
+    delete request.cookies;
+    if (request.headers !== null && typeof request.headers === "object") {
+      const headers = request.headers as Record<string, unknown>;
+      for (const name of Object.keys(headers)) {
+        if (REQUEST_SECRET_HEADERS.has(name.toLowerCase())) delete headers[name];
+      }
+    }
+  }
+  // Transaction payloads: scrub the body attribute wherever it sits.
+  const spans = root.spans;
+  if (Array.isArray(spans)) {
+    for (const span of spans) {
+      const data = (span as { data?: Record<string, unknown> } | null)?.data;
+      if (data && typeof data === "object" && REQUEST_BODY_ATTR in data) {
+        data[REQUEST_BODY_ATTR] = "[Filtered]";
+      }
+    }
+  }
+}
+
 // Wired as beforeSend / beforeSendTransaction in both SDK configs. Returns the
 // event unchanged in shape — only string values that carry a sensitive query
-// parameter or a configured credential are rewritten, so a report stays as
-// useful as it was.
+// parameter or a configured credential are rewritten, plus the structural
+// request-secret removal above, so a report stays as useful as it was.
 export function scrubSentryEvent<T>(event: T, redactValue?: (text: string) => string): T {
-  return scrubValue(event, 0, { nodes: MAX_NODES }, redactValue) as T;
+  const scrubbed = scrubValue(event, 0, { nodes: MAX_NODES }, redactValue) as T;
+  stripRequestSecrets(scrubbed);
+  return scrubbed;
 }
 
 export { SENSITIVE_QUERY_PARAM as _sensitiveQueryParamForTests };

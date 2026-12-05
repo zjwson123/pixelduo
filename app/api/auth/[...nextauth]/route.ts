@@ -248,6 +248,16 @@ async function limited(req: NextRequest, ctx: Parameters<typeof handler>[1]) {
   // into a 500 (see authCallbackUrlRefusal).
   const callbackRefusal = authCallbackUrlRefusal(req);
   if (callbackRefusal) return callbackRefusal;
+  // next-auth's `_log` action is an UNAUTHENTICATED write to the container log
+  // (pass 78 review). `POST /api/auth/_log {"level":"error","code":"<text>"}`
+  // makes the default logger print `[next-auth][error][<attacker text>]` plus a
+  // metadata object — no cookie, no CSRF token — so an anonymous caller can
+  // forge or bury the operator-facing lines an incident is read from, at this
+  // wrapper's 40/min. Nothing in this app enables the next-auth client logger,
+  // and the client ignores the response, so answer it here and never delegate.
+  if (nextauth?.[0] === "_log") {
+    return new Response(null, { status: 204, headers: { "Cache-Control": "private, no-store" } });
+  }
   if (isOAuthCallback(nextauth, new URL(req.url).pathname)) {
     const oauth = await enforceRateLimit(
       req,

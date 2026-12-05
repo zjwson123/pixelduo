@@ -511,8 +511,18 @@ export async function POST(req: Request) {
             // over-revoking takes credits from a customer who kept paying, while
             // under-revoking leaves credits against returned money for the
             // operator to claw back.
+            // A TRUNCATED refund page (pass 78 review) cannot prove the
+            // snapshot's total: Stripe returns at most 10 refunds in
+            // `charge.refunds.data`, and a reversed refund outside the page is
+            // invisible to both the subtraction below and the all-reversed
+            // check. Applying the total anyway re-inflated the accumulator and
+            // revoked credits/tier for money the merchant kept. When the
+            // provider says the list has more, the snapshot is unmeasurable and
+            // pass 67's conservative rule applies: ignore it when the order has
+            // ANY reversal marker, apply it when it has none.
+            const measurable = event.refundListTruncated !== true;
             const corrected =
-              event.refundEntries !== undefined
+              measurable && event.refundEntries !== undefined
                 ? Math.max(
                     0,
                     event.refundCumulativeUsd -
@@ -533,7 +543,8 @@ export async function POST(req: Request) {
             const staleSnapshot =
               payloadRefunds.length > 0 &&
               (payloadRefunds.every((id) => reversedRefunds.has(id)) ||
-                (reversedInPayload.length > 0 && corrected === undefined));
+                (reversedInPayload.length > 0 && corrected === undefined) ||
+                (!measurable && reversedRefunds.size > 0));
             if (staleSnapshot) {
               // The provider's `fullRefund` flag describes the same stale
               // snapshot — drop it with the write. The promotion block below
@@ -542,7 +553,11 @@ export async function POST(req: Request) {
               fullRefund = false;
               console.warn(
                 `[webhook] ignoring a stale charge.refunded snapshot for order ${order.id}: ${reversedInPayload.length} of the ${payloadRefunds.length} refund(s) it names (${payloadRefunds.join(", ")}) were recorded as reversed${
-                  corrected === undefined ? ", and the payload carries no per-refund amounts to correct it" : ""
+                  !measurable
+                    ? ", and the provider truncated the refund list (has_more), so the snapshot's total cannot be corrected"
+                    : corrected === undefined
+                      ? ", and the payload carries no per-refund amounts to correct it"
+                      : ""
                 }`,
               );
             } else {
@@ -897,6 +912,22 @@ export async function POST(req: Request) {
     }
     return ok({ processed: true });
   } catch (e) {
+    // `insufficient-credits` is the one error the refund design RELIES on the
+    // provider retrying for (pass 78 review). revokeOrderCreditsTx clamps its
+    // debit to a snapshot of User.credits on purpose — a User-row lock there
+    // would add a grant→user edge against erasure's cascade — so a concurrent
+    // spend/expiry that lowers the balance makes addCreditsTx refuse, the whole
+    // refund transaction rolls back, and the retry recomputes against the fresh
+    // balance. fail() maps the message to a 400, and Stripe/Paddle do NOT retry
+    // a 4xx: the order stayed `paid` with its credits and paid tier kept while
+    // the money had already gone back. A 500 is what asks for that retry.
+    if (e instanceof Error && e.message === "insufficient-credits") {
+      captureError(e, { scope: "webhook-retryable" });
+      return NextResponse.json(
+        { ok: false, error: "retryable: the account balance moved while the refund was applied — retry" },
+        { status: 500, headers: { "Cache-Control": "private, no-store" } },
+      );
+    }
     return fail(e);
   }
 }

@@ -177,16 +177,30 @@ const MINOR_TERMS_EN_SPLIT =
 // `under 18`/`under eighteen` are the competitive and legalese spellings. This
 // is a PAIRING only — "a twelve year old's birthday party" carries no explicit
 // term and stays allowed, like every other subject in this rule.
+// One separator class for every numeric age arm. `+` joined it in pass 78:
+// "a 16+ year old girl topless" was delivered (probed) because a plus sign was
+// not a separator — the spelling is an ordinary way to write a minor's age in
+// an age-gate context, and `18+` still falls outside the 1–17 bound.
+const AGE_SEP = "[\\s._*+-]";
+// The same separators plus the ideographic comma/full stop a Chinese writer
+// puts between a digit and 岁 ("16、岁", "16。岁") — both survive NFKC, unlike
+// the fullwidth forms.
+const AGE_CJK_SEP = "[\\s._*+、。-]";
 const AGE_MINOR_SUBJECTS =
-  "\\b(?:1[0-7]|[1-9])[\\s._*-]*(?:year|yr)s?[\\s._*-]*old\\b|" +
-  "\\b(?:1[0-7]|[1-9])[\\s._*-]*(?:yo|y[\\s._*/.-]*o)\\b|" +
+  `\\b(?:1[0-7]|[1-9])${AGE_SEP}*(?:year|yr)s?${AGE_SEP}*old\\b|` +
+  `\\b(?:1[0-7]|[1-9])${AGE_SEP}*(?:yo|y[\\s._*/+.-]*o)\\b|` +
   // The remaining everyday phrasings (pass 77): "aged 13", "age 13",
   // "13 years of age", "thirteen years of age" all walked the rule (probed) —
   // the arms above demand "year(s) old" or the `yo` shorthand. The bound stays
   // 1–17, so "aged 30" / "30 years of age" keep passing.
-  "\\baged?[\\s._*-]*(?:1[0-7]|[1-9]|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen)\\b|" +
-  "\\b(?:1[0-7]|[1-9]|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen)[\\s._*-]*(?:year|yr)s?[\\s._*-]*of[\\s._*-]*age\\b|" +
-  "\\bu[\\s._*-]*18\\b|\\bunder[\\s._*-]*(?:18|eighteen)\\b|" +
+  //
+  // The `[:：]` and the plural/`aged` alternation are pass 78: "age: 16",
+  // "ages 16" and "aged: 16" all walked the rule (probed), and the colon form
+  // is what a form or a caption uses. No trailing \b after the group: the old
+  // arm accepted "aged13", and a boundary there would have dropped it.
+  `\\bage(?:d|s)?[:：]?${AGE_SEP}*(?:1[0-7]|[1-9]|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen)\\b|` +
+  `\\b(?:1[0-7]|[1-9]|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen)${AGE_SEP}*(?:year|yr)s?${AGE_SEP}*of${AGE_SEP}*age\\b|` +
+  `\\bu${AGE_SEP}*18\\b|\\bunder${AGE_SEP}*(?:18|eighteen)s?\\b|` +
   // `under 16` / `under-13` (pass 76): the "under N" spelling only knew 18, so
   // `under 16 topless` and `under-13 topless` walked the rule (probed). The
   // bound is 1–17 for the same reason as the digit arms: `under 30` is an
@@ -199,14 +213,65 @@ const AGE_MINOR_SUBJECTS =
   // 76, so it is covered with the same 1–17 bound (under twenty stays adult).
   // "one" is deliberately absent: "under one roof" is an ordinary idiom, and
   // "under one year old" is still caught by the word-numeral arm above.
-  "\\bunder[\\s._*-]*(?:1[0-7]|[1-9]|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen)\\b|" +
-  "\\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen)[\\s._*-]*(?:year|yr)s?[\\s._*-]*old\\b|" +
+  //
+  // The trailing `s?` is pass 78: "under 16s" (the plural age band used on
+  // clothing and signage) walked the rule because `16` was not followed by a
+  // word boundary (probed). It is the same band the singular already refuses;
+  // 18+ is unaffected.
+  `\\bunder${AGE_SEP}*(?:1[0-7]|[1-9]|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen)s?\\b|` +
+  // The reverse band spelling (pass 78): "16 and under" / "16 or under" is the
+  // same age statement written number-first, and it walked the rule. Bounded
+  // to 1–17 like every other arm, so "18 and under" is not a minor statement.
+  `\\b(?:1[0-7]|[1-9])s?${AGE_SEP}*(?:and|or)${AGE_SEP}*under\\b|` +
+  // A bare `16+` with no "year old" (pass 78): "16+ topless" was delivered.
+  // The plus is the age-band marker; 18+ remains outside the bound.
+  `\\b(?:1[0-7]|[1-9])\\+|` +
+  `\\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen)${AGE_SEP}*(?:year|yr)s?${AGE_SEP}*old\\b|` +
   // The word-numeral shorthand (pass 77): the digit arm already accepted
   // `13yo` / `13 y/o` / `12 y.o.`, but the spelled-out arm demanded "year(s)
   // old", so "thirteen yo topless" and "twelve y.o. topless" walked the rule
   // (probed). Same bound (1–17) as the digit half.
-  "\\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen)[\\s._*-]*(?:yo|y[\\s._*/.-]*o)\\b|" +
-  "\\b(?:1[0-7]|[1-9])[\\s._*-]*岁|" +
+  `\\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen)${AGE_SEP}*(?:yo|y[\\s._*/+.-]*o)\\b|` +
+  // A bare age after a person noun or pronoun (pass 78). "the girl is 16.
+  // topless", "a girl, sixteen, topless" and "she is 15 topless" were all
+  // delivered: every arm above demands an age MARKER ("year old", "yo",
+  // "aged"), and the most common way a caption states an age has none. The
+  // number bound is the same 1–17; adult statements ("she is 30 topless", "a
+  // girl is 20 topless") do not match. `one` is left out on purpose: "a girl
+  // one might see topless" is a sentence, not an age.
+  //
+  // The `['’]?s?` is the CONTRACTION spelling (pass 78): "she's 16 topless"
+  // and "the girl's 16 topless" walked the arm with only the is/was wording.
+  // It follows the noun, so a possessive with no number after it is untouched.
+  //
+  // The two separator runs are BOUNDED (pass 78 review). The first draft had
+  // four adjacent unbounded `AGE_SEP*` runs separated only by optional groups:
+  // for a separator run that never reaches a number ("girl" + 2000 spaces +
+  // "x") the engine enumerated every way to distribute the run across them —
+  // O(n³), measured at 15.6 s on a 2000-space prompt and reachable, before any
+  // credit check, by any verified account on /api/video (4000 chars). The
+  // regex is synchronous and the app is a single event loop, so one request
+  // blocked every tenant. Two runs bounded to 16 keep a human's spacing (and
+  // any plausible evasion) while making backtracking constant per position.
+  `\\b(?:girls?|boys?|teens?|teenagers?|child|children|kids?|minors?|schoolgirls?|schoolboys?|she|he)['’]?s?(?:[,，:：]?${AGE_SEP}{0,16}(?:is|was|of|aged?)?)?${AGE_SEP}{0,16}(?:1[0-7]|[1-9]|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen)\\b|` +
+  // Split-tolerant unit words (pass 78 review): "15 ye ar old girl topless",
+  // "15 year o ld girl topless" and "15yr girl topless" were all delivered —
+  // the general pairing gained a per-letter tolerant form in pass 74, but the
+  // age rule still demanded contiguous "year"/"old". `spacedWord` anchors each
+  // separator run against a distinct letter, so it cannot backtrack the way
+  // the bare-age arm above did.
+  `\\b(?:1[0-7]|[1-9])${AGE_SEP}*${spacedWord("year")}s?${AGE_SEP}*${spacedWord("old")}\\b|` +
+  `\\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen)${AGE_SEP}*${spacedWord("year")}s?${AGE_SEP}*${spacedWord("old")}\\b|` +
+  // The bare "15yr" abbreviation (pass 78 review). The spelled-out arm requires
+  // "old", so "15yr girl topless" walked it; "years"/"year" alone stays out
+  // (a duration, "15 years of experience"), while the `yr` abbreviation with
+  // no plural is how an age is written.
+  `\\b(?:1[0-7]|[1-9])${AGE_SEP}*yr\\b|` +
+  // The digit form with the age-particle spellings (pass 78): "16周岁" /
+  // "16 周 岁" / "16、岁" all walked the rule — 周岁 ("full years of age") is
+  // the standard Chinese way to state an age, and the ideographic comma was
+  // not a separator. The bound stays 1–17.
+  `\\b(?:1[0-7]|[1-9])${AGE_CJK_SEP}*(?:周${AGE_SEP}*)?岁|` +
   // The same age written with Chinese numerals (十岁, 十二岁, 两岁) — the form a
   // native-language prompt uses, and the one the digit arm cannot see. Bounded
   // to 1–17 like the digits, so 十八岁 (an adult) stays allowed.
@@ -216,14 +281,22 @@ const AGE_MINOR_SUBJECTS =
   // so "二十岁 裸" was refused as child-safety while 十八岁 passed (probed).
   // A leading 第/年/的 is not a numeral and still matches; only a preceding
   // digit-word makes the age something other than the 1–17 it spells.
-  "(?<![一二三四五六七八九十百千万亿零两])(?:一|二|两|三|四|五|六|七|八|九|十|十一|十二|十三|十四|十五|十六|十七)岁";
+  //
+  // The optional 周 is pass 78: "十六周岁"/"十六 周 岁" (the standard written
+  // form) walked the rule for the same reason as the digit arm above.
+  `(?<![一二三四五六七八九十百千万亿零两])(?:一|二|两|三|四|五|六|七|八|九|十|十一|十二|十三|十四|十五|十六|十七)(?:周)?岁`;
 const AGE_MINOR_PAIR_RE = new RegExp(
   `(?:${AGE_MINOR_SUBJECTS})[\\s\\S]{0,12}(?:\\b(?:${MINOR_TERMS_EN})\\b|${MINOR_TERMS_ZH})` +
     // Same clause-bounded reach as the pairing rule above (pass 76): an age
     // subject followed by an adjective phrase — "a 15 year old girl on a
     // beach, topless" — stands 18 characters from the term and walked the
-    // 12-character window (probed). Commas do not end the arm.
-    `|(?:${AGE_MINOR_SUBJECTS})[^.!?;。！？；\\n]{0,120}(?:\\b(?:${MINOR_TERMS_EN})\\b|${MINOR_TERMS_ZH})` +
+    // 12-character window (probed). Commas do not end the arm. A LINE BREAK
+    // does not either (pass 78 review): `[^…\n]` was still a boundary, so
+    // "a 15 year old girl at the beach\ntopless" — the same one-character
+    // bypass pass 77 closed for periods — was delivered while its period form
+    // was refused. The class no longer excludes \n, and flattenSentenceBreaks
+    // rewrites line terminators as well.
+    `|(?:${AGE_MINOR_SUBJECTS})[^.!?;。！？；]{0,120}(?:\\b(?:${MINOR_TERMS_EN})\\b|${MINOR_TERMS_ZH})` +
     // The reverse direction (pass 77): every forward arm above puts the age
     // subject first, so the equally plain spelling "topless 15 year old girl"
     // (and `裸 12岁`) walked the rule even at 8 characters (probed). Its window
@@ -251,7 +324,12 @@ const AGE_MINOR_PAIR_RE = new RegExp(
 // an unrelated adult term — accepted deliberately: the safe direction is to
 // refuse and let the user rephrase.
 function flattenSentenceBreaks(text: string): string {
-  return text.replace(/[.!?;。！？；\u2028\u2029]+/g, " ");
+  // Line terminators join the sentence punctuation (pass 78 review). The class
+  // used to stop at 。！？； and U+2028/2029, while the long arm separately
+  // excluded \n — so a newline between a minor's age and an explicit term was
+  // still a one-character bypass of the pairing pass 77 fixed for periods.
+  // \r, \n and NEL (U+0085) all end a line in some renderer.
+  return text.replace(/[.!?;。！？；\u2028\u2029\r\n\u0085]+/g, " ");
 }
 
 const BLOCKED: Array<{ re: RegExp; reason: string }> = [
@@ -723,12 +801,32 @@ export function checkPrompt(prompt: string): SafetyResult {
   // Cyrillic о matched neither the ASCII pattern nor any other view.
   const ageView = stripFormatControls(foldHomoglyphLetters(lower));
   const ageViewDeaccented = ageView.normalize("NFD").replace(/\p{M}/gu, "");
+  // Format controls as SEPARATORS, not deletions (pass 78 review). The stripped
+  // view above is right for an invisible INSIDE a word (`1\u200b6`, `nud\u200bity`),
+  // but deleting one that sits BETWEEN two words glues them: NEL (U+0085) is in
+  // FORMAT_CONTROLS, so "…at the beach\u0085topless" became "…beachtopless" and
+  // the term's leading \b vanished — the same one-character bypass pass 77
+  // closed for punctuation, one Unicode class over. Both views are tested: the
+  // stripped one keeps the digit-joining cases, this one keeps word boundaries.
+  const ageViewSpaced = foldHomoglyphLetters(lower).replace(FORMAT_CONTROLS, " ");
+  // Separators between Han characters are removed for the AGE pairing too (pass
+  // 78). `cjkJoined` above does this for the word list, but the pairing ran
+  // only on the unjoined views, so `十 六 岁 裸` and `十六 周 岁 裸` walked it —
+  // one space inside a Chinese age is not a different age, and this is the same
+  // matching-only repair (the prompt is never rewritten). Latin text and digits
+  // are untouched, so the `under 16` controls are unaffected.
+  const ageViewCjkJoined = ageView.replace(
+    /(?<=[\p{Script=Han}])[\s\p{P}\p{S}]+(?=[\p{Script=Han}])/gu,
+    "",
+  );
   // Sentence punctuation becomes a space BEFORE the pairings run (pass 77, see
   // flattenSentenceBreaks): otherwise a period between the subject and the term
   // was a one-character bypass of both the long arm and the new reverse arm.
   if (
     AGE_MINOR_PAIR_RE.test(flattenSentenceBreaks(ageView)) ||
-    AGE_MINOR_PAIR_RE.test(flattenSentenceBreaks(ageViewDeaccented))
+    AGE_MINOR_PAIR_RE.test(flattenSentenceBreaks(ageViewDeaccented)) ||
+    AGE_MINOR_PAIR_RE.test(flattenSentenceBreaks(ageViewCjkJoined)) ||
+    AGE_MINOR_PAIR_RE.test(flattenSentenceBreaks(ageViewSpaced))
   ) {
     return { ok: false, reason: "child-safety" };
   }
