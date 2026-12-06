@@ -339,12 +339,24 @@ const RESET_MAIL_SHARE = 1 / 3;
 // flood would silence the one mail that announces an account takeover). A
 // sixth of the total is plenty for genuine state changes and small enough that
 // the flood is bounded.
+//
+// Pass 79: this slice still bounds LOGIN-ABUSE alerts (reserveAuthMailSend),
+// but a password-change/2FA notice is no longer suppressed when it is full —
+// see reserveNoticeSend. The per-recipient claim is that lane's bound.
 const NOTICE_MAIL_SHARE = 1 / 6;
 let lastAuthMailCapLog: Record<string, number> = {};
 
 export type AuthMailKind = "verify" | "reset" | "notice";
 
 function authMailBudget(kind: AuthMailKind, total: number): number {
+  // Below three mails an hour the per-stream `max(1, …)` floors summed to three
+  // times the configured total (pass 79): an operator who tightened
+  // AUTH_MAIL_HOURLY_LIMIT to 1 during a mail flood still got up to three mails
+  // an hour across the streams. At that size the whole allowance goes to
+  // password recovery — the one stream a locked-out user needs — and
+  // verification/login-alert mail is off until the limit is raised. From 3
+  // upward the shares sum exactly to the total, so no shared counter is needed.
+  if (total < 3) return kind === "reset" ? total : 0;
   const reset = Math.max(1, Math.floor(total * RESET_MAIL_SHARE));
   const notice = Math.max(1, Math.floor(total * NOTICE_MAIL_SHARE));
   return kind === "reset" ? reset : kind === "notice" ? notice : Math.max(1, total - reset - notice);
@@ -432,7 +444,14 @@ export async function reserveAuthMailSend(kind: AuthMailKind): Promise<boolean> 
   // must not become a flood of its own.
   if (now - (lastAuthMailCapLog[kind] ?? 0) > AUTH_MAIL_WINDOW_MS) {
     lastAuthMailCapLog[kind] = now;
-    const noun = kind === "reset" ? "password reset" : kind === "notice" ? "security notice" : "verification";
+    const noun =
+      kind === "reset"
+        ? "password reset"
+        : kind === "notice"
+          ? // Only login-abuse alerts reach this stream now; password-change and
+            // 2FA notices are outside it (see reserveNoticeSend, pass 79).
+            "login-abuse alert"
+          : "verification";
     const message =
       `[mail] ${kind} mail ceiling reached (${limit}/hour${
         kind === "reset" ? "" : `, of a ${total}/hour total`
@@ -443,23 +462,32 @@ export async function reserveAuthMailSend(kind: AuthMailKind): Promise<boolean> 
   return false;
 }
 
-// Reserve one security-notice send for one RECIPIENT (pass 78 review).
+// Reserve one security-notice send for one RECIPIENT.
 //
-// The notice slice is one global counter, so before this a single account could
-// exhaust it by looping its own 2FA enable/disable (about ten notices a minute
-// through the two routes) and a victim's "2FA was enabled" / "password was
-// changed" notice was then silently skipped — the one mail that tells an owner
-// their account moved under them. Per-address fairness closes the cheap version:
-// one address can take at most one slot of the slice per window, so exhausting
-// it needs that many distinct addresses.
+// The notice slice is one global counter, so before pass 78 a single account
+// could exhaust it by looping its own 2FA enable/disable (about ten notices a
+// minute through the two routes) and a victim's "2FA was enabled" / "password
+// was changed" notice was then silently skipped — the one mail that tells an
+// owner their account moved under them. Pass 78 added the per-address claim
+// below, which closes the cheap single-account loop.
 //
-// Order matters. The global availability is PEEKED first: a full bucket must
-// not spend the address's claim, or a victim toggled once during an unrelated
-// flood would have no claim left for the rest of the hour. The address claim is
-// then taken (1/hour) and only then is the global slot reserved. The peek and
-// the reserve can race, and a lost race burns the address's claim without a
-// mail — a one-request window that is cheaper than the alternative (repeated
-// toggles spending the global slot each time and re-opening the exhaustion).
+// Pass 79 closes the remaining half: the global slice was still spendable by an
+// attacker who owns many addresses. Registering ~50 catch-all accounts and
+// completing a reset (or toggling 2FA) on each spent the whole slice, after
+// which a victim's own change notice was dropped — and the attacker needs the
+// victim's PASSWORD for that change, which is exactly the scenario the notice
+// exists for.
+//
+// The change-notice lane is therefore no longer part of the global slice at
+// all. The slice's purpose is an UNAUTHENTICATED mail-bomb valve (reset and
+// verification links, login-abuse alerts to arbitrary addresses); a completed
+// reset or a 2FA change cannot be triggered without the password or a live
+// session with password re-auth. The recipient claim (1/hour) is the flood
+// bound for this lane, and it cuts BOTH ways: a change notice can neither be
+// silenced by an alert flood nor silence the login-abuse alerts that share the
+// global slice (which a password-holder with many owned accounts could
+// otherwise starve). The cost is that AUTH_MAIL_HOURLY_LIMIT no longer counts
+// change notices; an operator who needs that volume sees it in the mail logs.
 //
 // The key is hashed: it is a mailbox in a shared Redis, and the counter needs no
 // identity — the same reasoning as lib/feedback-meta's submission fingerprint.
@@ -468,11 +496,33 @@ function noticeAddressKey(to: string): string {
   return `authmail:notice:addr:${hash.slice(0, 24)}`;
 }
 
+// A suppression is legitimate (the same mailbox was already told something this
+// hour) but it must not be invisible: the admin console's "did anyone get told?"
+// answer is lastMailAttempt(), and a dropped security notice used to leave it
+// showing an unrelated stale success.
+function reportNoticeSuppressed(to: string, reason: string) {
+  const now = Date.now();
+  if (now - (lastAuthMailCapLog["notice-suppressed"] ?? 0) > AUTH_MAIL_WINDOW_MS) {
+    lastAuthMailCapLog["notice-suppressed"] = now;
+    console.warn(`[mail] security notice suppressed: ${reason}`);
+  }
+  lastAttempt = {
+    at: new Date().toISOString(),
+    ok: false,
+    to,
+    subject: "security notice (suppressed)",
+    error: reason,
+  };
+}
+
 export async function reserveNoticeSend(to: string): Promise<boolean> {
-  if (!(await authMailBudgetAvailable("notice"))) return false;
   const claimed = await rateLimit(noticeAddressKey(to), 1, AUTH_MAIL_WINDOW_MS);
-  if (!claimed.ok) return false;
-  return reserveAuthMailSend("notice");
+  if (!claimed.ok) {
+    reportNoticeSuppressed(to, "this recipient already received a security notice in the last hour");
+    return false;
+  }
+  // Deliberately outside reserveAuthMailSend's global slice — see above.
+  return true;
 }
 
 async function sendSafely(to: string, subject: string, text: string, html?: string): Promise<void> {

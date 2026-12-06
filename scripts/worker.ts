@@ -746,7 +746,13 @@ async function tick(workerId: string): Promise<boolean> {
   // provider produced the clip. A due poll is one cheap status call and
   // re-arms its own lease, so preferring it cannot flood the queue; when no
   // poll is due the queued lane runs exactly as before.
-  const job = await claimNextJob(workerId, { pollFirst: true });
+  //
+  // fair: the mirror failure (pass 79). With enough video jobs in flight one
+  // poll is always due, so the single-tick loop would never reach the queued
+  // lane — images wait forever and a queued video crossing its 30-minute wait
+  // budget is failed/refunded without being created. Alternating the preferred
+  // lane gives each side every other tick.
+  const job = await claimNextJob(workerId, { pollFirst: true, fair: true });
   if (!job) return false;
   console.log(`[worker ${workerId}] job ${job.id} ${job.model} x${job.count} (${job.quality}) [${job.mediaType}]`);
 

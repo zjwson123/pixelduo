@@ -284,7 +284,24 @@ const AGE_MINOR_SUBJECTS =
   //
   // The optional 周 is pass 78: "十六周岁"/"十六 周 岁" (the standard written
   // form) walked the rule for the same reason as the digit arm above.
-  `(?<![一二三四五六七八九十百千万亿零两])(?:一|二|两|三|四|五|六|七|八|九|十|十一|十二|十三|十四|十五|十六|十七)(?:周)?岁`;
+  `(?<![一二三四五六七八九十百千万亿零两])(?:一|二|两|三|四|五|六|七|八|九|十|十一|十二|十三|十四|十五|十六|十七)(?:周)?岁|` +
+  // The ordinal birthday (pass 79): "her 16th birthday party, topless" walked
+  // the rule — no arm above accepts an ordinal, and the phrase states an age as
+  // plainly as "16". Scoped to birthday/b-day rather than any ordinal, because
+  // "a 16th century painting" is an ordinary historical descriptor and must not
+  // pair with a topless adult term in the same sentence.
+  `\\b(?:1[0-7]|[1-9])(?:st|nd|rd|th)${AGE_SEP}*(?:birthday|b${AGE_SEP}*day)\\b|` +
+  // "sweet sixteen" (pass 79): the age-band idiom states a minor's age with no
+  // marker any arm above accepts. 18 is deliberately absent (adult).
+  `\\bsweet${AGE_SEP}*(?:thirteen|fourteen|fifteen|sixteen)\\b|` +
+  // School-grade spellings (pass 79): "a ninth grader topless", "a 9th grader
+  // topless" and "a junior high girl topless" all walked the rule. The list
+  // already knew "middle/high schoolers" but not the grade or school-stage
+  // forms. Every grade 1–12 is a minor by definition; a 12th grader can be 18,
+  // and the pairing rule deliberately over-refuses in that direction.
+  `\\b(?:1st|2nd|3rd|4th|5th|6th|7th|8th|9th|1[0-2]th)${AGE_SEP}*graders?\\b|` +
+  `\\b(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth)${AGE_SEP}*graders?\\b|` +
+  `\\b(?:junior|senior)${AGE_SEP}*high${AGE_SEP}*(?:girls?|boys?|students?|kids?)\\b`;
 const AGE_MINOR_PAIR_RE = new RegExp(
   `(?:${AGE_MINOR_SUBJECTS})[\\s\\S]{0,12}(?:\\b(?:${MINOR_TERMS_EN})\\b|${MINOR_TERMS_ZH})` +
     // Same clause-bounded reach as the pairing rule above (pass 76): an age
@@ -713,6 +730,26 @@ function foldHomoglyphLetters(text: string): string {
   return text.replace(new RegExp(`[${HOMOGLYPH_CLASS}]`, "g"), (c) => CONFUSABLES[c] ?? c);
 }
 
+// Every Unicode decimal digit (Nd) to its ASCII digit, for the AGE rule (pass
+// 79). The age arms are written in ASCII, and NFKC folds the fullwidth/
+// mathematical digit forms but NOT the ordinary digits of other scripts — so
+// "١٦ year old girl topless" (Arabic-Indic), "۱۶ …" (Persian), "१६ …"
+// (Devanagari) and "๑๖ …" (Thai) all walked the gate, on the video lane where
+// checkPrompt is the only control (probed). Each Unicode decimal set is a
+// contiguous run of ten code points per the stability policy, so a character's
+// value is its distance from the base of the run it belongs to; ASCII passes
+// through unchanged.
+const ND_CHAR = /\p{Nd}/u;
+function foldDecimalDigits(text: string): string {
+  return text.replace(/[\p{Nd}]/gu, (c) => {
+    const cp = c.codePointAt(0)!;
+    if (cp >= 0x30 && cp <= 0x39) return c;
+    let v = 0;
+    while (v < 9 && ND_CHAR.test(String.fromCodePoint(cp - v - 1))) v++;
+    return String(v);
+  });
+}
+
 export function checkPrompt(prompt: string): SafetyResult {
   // Several forms are tested: a rule may match any (the collapse can join words
   // a Chinese-language rule expects apart, and the raw form is what a future
@@ -819,6 +856,15 @@ export function checkPrompt(prompt: string): SafetyResult {
     /(?<=[\p{Script=Han}])[\s\p{P}\p{S}]+(?=[\p{Script=Han}])/gu,
     "",
   );
+  // Non-ASCII decimal digits (pass 79). The arms above are ASCII; a prompt
+  // written with Arabic-Indic/Persian/Devanagari/Thai digits walked the gate
+  // (probed, see foldDecimalDigits), and NFKC does not fold them. Folding each
+  // view is identity for ASCII prompts, so the existing controls are unchanged;
+  // the Chinese arm needs the fold too ("١٦岁 裸").
+  const ageViewDigits = foldDecimalDigits(ageView);
+  const ageViewDigitsDeaccented = foldDecimalDigits(ageViewDeaccented);
+  const ageViewDigitsSpaced = foldDecimalDigits(ageViewSpaced);
+  const ageViewDigitsCjkJoined = foldDecimalDigits(ageViewCjkJoined);
   // Sentence punctuation becomes a space BEFORE the pairings run (pass 77, see
   // flattenSentenceBreaks): otherwise a period between the subject and the term
   // was a one-character bypass of both the long arm and the new reverse arm.
@@ -831,13 +877,13 @@ export function checkPrompt(prompt: string): SafetyResult {
   // separator run to one space first; letters and digits are untouched, so the
   // age stays an age. It is tested IN ADDITION to the raw views, which still
   // carry the punctuation-specific arms (`16+`, `y.o.`).
-  const ageViewCompact = ageView.replace(/[^\p{L}\p{N}]+/gu, " ");
+  const ageViewDigitsCompact = ageViewDigits.replace(/[^\p{L}\p{N}]+/gu, " ");
   if (
-    AGE_MINOR_PAIR_RE.test(flattenSentenceBreaks(ageView)) ||
-    AGE_MINOR_PAIR_RE.test(flattenSentenceBreaks(ageViewDeaccented)) ||
-    AGE_MINOR_PAIR_RE.test(flattenSentenceBreaks(ageViewCjkJoined)) ||
-    AGE_MINOR_PAIR_RE.test(flattenSentenceBreaks(ageViewSpaced)) ||
-    AGE_MINOR_PAIR_RE.test(ageViewCompact)
+    AGE_MINOR_PAIR_RE.test(flattenSentenceBreaks(ageViewDigits)) ||
+    AGE_MINOR_PAIR_RE.test(flattenSentenceBreaks(ageViewDigitsDeaccented)) ||
+    AGE_MINOR_PAIR_RE.test(flattenSentenceBreaks(ageViewDigitsCjkJoined)) ||
+    AGE_MINOR_PAIR_RE.test(flattenSentenceBreaks(ageViewDigitsSpaced)) ||
+    AGE_MINOR_PAIR_RE.test(ageViewDigitsCompact)
   ) {
     return { ok: false, reason: "child-safety" };
   }

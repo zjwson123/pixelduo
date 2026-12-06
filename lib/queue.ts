@@ -320,7 +320,24 @@ export interface ClaimNextJobOptions {
    * worker passes true; see tick() in scripts/worker.ts.
    */
   pollFirst?: boolean;
+  /**
+   * Alternate the preferred lane between claims (pass 79). `pollFirst` alone
+   * is not fair in the other direction: a funded attacker can keep enough video
+   * jobs polling that one is always due (each claim re-arms only +10 s), and
+   * the single-tick worker then never reaches the QUEUED lane — every image
+   * waits indefinitely and a queued video that crosses its 30-minute wait
+   * budget is failed and refunded without ever being created. With `fair`, a
+   * claim that took a poll is followed by a claim that tries the queued lane
+   * first, so each lane gets every other tick. Only the deployed worker loop
+   * asks for it; the flag is per WORKER id (one entry each), in memory.
+   */
+  fair?: boolean;
 }
+
+// The lane each worker claimed last (pass 79, see ClaimNextJobOptions.fair).
+// One entry per worker id; a process hosts one worker loop, so this is a single
+// value in production and a few test workers in the suite.
+const lastClaimedLane = new Map<string, "poll" | "queued">();
 
 export async function claimNextJob(worker: string, opts: ClaimNextJobOptions = {}) {
   // The DATABASE's clock, not this process's. Every nextAttemptAt this
@@ -341,8 +358,32 @@ export async function claimNextJob(worker: string, opts: ClaimNextJobOptions = {
   // it. See ClaimNextJobOptions.pollFirst for why the queued lane must not be
   // able to starve a billed video task to its refund.
   if (opts.pollFirst) {
-    const polled = await claimPollLane(worker, now, due);
-    if (polled) return polled;
+    // Alternate lanes when asked (pass 79). pollFirst alone lets a permanently
+    // due poll lane starve the queued one — the same failure, mirrored.
+    const preferPoll = !opts.fair || lastClaimedLane.get(worker) !== "poll";
+    if (preferPoll) {
+      const polled = await claimPollLane(worker, now, due);
+      if (polled) {
+        lastClaimedLane.set(worker, "poll");
+        return polled;
+      }
+    }
+    const queued = await claimQueuedLane(worker, now, due);
+    if (queued) {
+      lastClaimedLane.set(worker, "queued");
+      return queued;
+    }
+    // In fair mode the poll lane was DEFERRED, not tried: give this tick the
+    // poll rather than leave it idle, or the video polls would be starved by
+    // the alternation itself.
+    if (!preferPoll) {
+      const polled = await claimPollLane(worker, now, due);
+      if (polled) {
+        lastClaimedLane.set(worker, "poll");
+        return polled;
+      }
+    }
+    return null;
   }
 
   // 1. Fresh/retried jobs (queued → running, atomic via status CAS). The CAS
@@ -354,6 +395,25 @@ export async function claimNextJob(worker: string, opts: ClaimNextJobOptions = {
   //    provider outage that a spaced retry would have ridden out ended as a
   //    terminal failure. The polling lane below has always matched nextAttemptAt
   //    for the same reason; this one only looked at the status.
+  const queued = await claimQueuedLane(worker, now, due);
+  if (queued) {
+    lastClaimedLane.set(worker, "queued");
+    return queued;
+  }
+
+  // 2. Async (video) tasks due for a poll — the second lane for callers that
+  //    did not ask for fair scheduling (see pollFirst above).
+  const polled = await claimPollLane(worker, now, due);
+  if (polled) lastClaimedLane.set(worker, "poll");
+  return polled;
+}
+
+// Lane 1, extracted so the fair alternation can call either order (pass 79).
+async function claimQueuedLane(
+  worker: string,
+  now: Date,
+  due: Prisma.JobWhereInput,
+): Promise<Job | null> {
   for (let attempt = 0; attempt < 5; attempt++) {
     const candidate = await prisma.job.findFirst({
       where: { status: "queued", ...due },
@@ -375,11 +435,7 @@ export async function claimNextJob(worker: string, opts: ClaimNextJobOptions = {
          AND ("nextAttemptAt" IS NULL OR "nextAttemptAt" <= ${now})`);
     if (res === 1) return prisma.job.findUnique({ where: { id: candidate.id } });
   }
-
-  // 2. Async (video) tasks due for a poll — the second lane for callers that
-  //    did not ask for fair scheduling (see pollFirst above).
-  if (opts.pollFirst) return null;
-  return claimPollLane(worker, now, due);
+  return null;
 }
 
 // Lane 2, extracted so either order can call it (pass 72). Status stays

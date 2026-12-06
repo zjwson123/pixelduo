@@ -85,7 +85,14 @@ function scrubValue(
   budget: { nodes: number },
   redactValue?: (text: string) => string,
 ): unknown {
-  if (budget.nodes-- <= 0 || depth > MAX_DEPTH) return value;
+  // Past the bounds the subtree is DROPPED, not passed through (pass 79). The
+  // old return handed back an unscrubbed value: every string beyond the 5,000th
+  // node escaped the value-shaped masks, so any future caller that attaches a
+  // large object (a raw provider response, a long body copy) would open a hole
+  // in the "redact by parameter name anywhere" property exactly where the data
+  // is biggest. An event that exceeds the budget is not useful enough to
+  // outweigh shipping its tail unmasked; the SDK still serializes the marker.
+  if (budget.nodes-- <= 0 || depth > MAX_DEPTH) return "[Filtered]";
   if (typeof value === "string") return scrubString(value, redactValue);
   if (Array.isArray(value)) {
     return value.map((item) => scrubValue(item, depth + 1, budget, redactValue));

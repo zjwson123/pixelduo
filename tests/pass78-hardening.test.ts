@@ -6,9 +6,12 @@ import { NextRequest } from "next/server";
 // is one global counter, and one account could exhaust it by looping its own
 // 2FA enable/disable — about ten notices a minute through the two routes — and
 // then a victim's "2FA was enabled" warning was silently skipped. The fix gives
-// each RECIPIENT at most one slot per window, and peeks the global budget
-// before spending that claim so a full bucket cannot burn it.
-const { reserveNoticeSend } = await import("../lib/mail");
+// each RECIPIENT at most one slot per window.
+//
+// Pass 79 changed the global half: a full slice no longer suppresses the notice
+// at all (an attacker owning many addresses could spend it and silence a
+// victim's change warning); the recipient claim is the binding bound.
+const { reserveAuthMailSend, reserveNoticeSend } = await import("../lib/mail");
 
 const redis = new Redis(process.env.REDIS_URL ?? "redis://localhost:6379");
 const stamp = Date.now();
@@ -40,22 +43,27 @@ describe("pass 78 — security notices are fair per recipient", () => {
     }
   });
 
-  it("does not spend the recipient claim when the global slice is already full", async () => {
+  it("a full global slice no longer silences a change notice, but the recipient claim still binds", async () => {
     const limitWas = process.env.AUTH_MAIL_HOURLY_LIMIT;
-    // Total 6 → recovery 2, notice 1, verification 3. One notice fills the
-    // slice, so the next recipient is refused.
+    // Total 6 → notice share 1. A login-abuse alert fills the slice; pass 79
+    // then sends change notices regardless (they are outside the global valve,
+    // which exists for unauthenticated mail-bomb shapes).
     process.env.AUTH_MAIL_HOURLY_LIMIT = "6";
     await redis.del(noticeKey);
     try {
+      expect(await reserveAuthMailSend("notice")).toBe(true);
       const c = `p78-notice-c-${stamp}@test.dev`;
       const d = `p78-notice-d-${stamp}@test.dev`;
       expect(await reserveNoticeSend(c)).toBe(true);
-      expect(await reserveNoticeSend(d)).toBe(false);
-      // ...but d's own claim was NOT consumed by that refusal: once the window
-      // has room, d still gets its notice. This is the ordering the fix needs —
-      // a victim toggled during an unrelated flood must not lose the hour.
-      process.env.AUTH_MAIL_HOURLY_LIMIT = "3000";
+      // The global slot is full; d is still told (pass 79).
       expect(await reserveNoticeSend(d)).toBe(true);
+      // ...but the per-recipient claim is the bound: d is not told twice.
+      expect(await reserveNoticeSend(d)).toBe(false);
+      // Raising the global limit does not grant a second notice to d this hour.
+      process.env.AUTH_MAIL_HOURLY_LIMIT = "3000";
+      expect(await reserveNoticeSend(d)).toBe(false);
+      // Change notices neither spend nor inflate the login-alert slice.
+      expect(Number(await redis.get(noticeKey))).toBe(1);
     } finally {
       if (limitWas === undefined) delete process.env.AUTH_MAIL_HOURLY_LIMIT;
       else process.env.AUTH_MAIL_HOURLY_LIMIT = limitWas;

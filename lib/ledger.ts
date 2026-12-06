@@ -360,6 +360,7 @@ export async function cycleUsageTx(
           FROM "CreditGrant" g
           JOIN "Order" o ON o.id = g."refId"
          WHERE g."userId" = ${userId}
+           AND o."userId" = ${userId}
            AND g.source = 'SUBSCRIPTION'
            AND g."refType" = 'order'
            AND g."expiresAt" = ${endedNewest.expiresAt}
@@ -658,13 +659,6 @@ async function writeOffExcessTx(
   // self-healing retry.
   const user = await tx.user.findUnique({ where: { id: userId }, select: { credits: true } });
   if (!user) throw new Error("user-not-found");
-  await tx.creditGrant.update({
-    where: { id: grantId },
-    // `amount` is repaired in the same statement when it was negative: writing
-    // only `remaining` would leave the row violating the CHECK, i.e. it would
-    // fail again on the next touch.
-    data: repairAmount ? { remaining: safeTarget, amount: 0 } : { remaining: safeTarget },
-  });
   // The clamp's sign must come from the write-off, not from a negative
   // balance (pass 63). `Math.max(target - current, -user.credits)` with
   // credits < 0 produced a POSITIVE delta: writeOffExcessTx would then MINT
@@ -677,6 +671,29 @@ async function writeOffExcessTx(
   // transaction, and the drift is left to scripts/repair-credit-invariant.ts
   // rather than papered over with new credits.
   const delta = Math.max(safeTarget - current, -Math.max(0, user.credits));
+  if (delta === 0 && safeTarget < current && user.credits >= 0) {
+    // A zero balance cannot fund the write-off (pass 79). Lowering `remaining`
+    // without lowering `User.credits` changes SUM(remaining) while the column
+    // stays 0 — and if another legacy row holds a negative `remaining`, that
+    // widens the dangerous credits > SUM direction (spendable credits no grant
+    // backs). The old code wrote the row anyway: addCreditsTx accepts a zero
+    // delta when the balance is exactly 0 (`0 < 0` is false), so the repair
+    // committed the mirror of the drift it exists to fix. Leave the row alone;
+    // scripts/repair-credit-invariant.ts recomputes both sides from the ledger.
+    console.warn(
+      `[ledger] invariant repair deferred for grant ${grantId}: balance is ${user.credits} and the ` +
+        `write-off needs ${current - safeTarget} credit(s) the column does not hold — run ` +
+        `scripts/repair-credit-invariant.ts --fix`,
+    );
+    return;
+  }
+  await tx.creditGrant.update({
+    where: { id: grantId },
+    // `amount` is repaired in the same statement when it was negative: writing
+    // only `remaining` would leave the row violating the CHECK, i.e. it would
+    // fail again on the next touch.
+    data: repairAmount ? { remaining: safeTarget, amount: 0 } : { remaining: safeTarget },
+  });
   await addCreditsTx(
     tx,
     userId,
@@ -690,6 +707,9 @@ async function writeOffExcessTx(
     `[ledger] wrote off ${current - safeTarget} unbacked credit(s) from grant ${grantId} (held ${current} of ${cap}${repairAmount ? ", negative amount repaired to 0" : ""}) for user ${userId} — ${reason}`,
   );
 }
+
+/** Test hook: pins the zero-balance deferral (pass 79). Not used in app code. */
+export const _writeOffExcessTxForTests = writeOffExcessTx;
 
 // Spend credits FIFO: free sources first, then earliest expiry (null last).
 // Rows are locked FOR UPDATE so concurrent spends cannot overspend. Expired

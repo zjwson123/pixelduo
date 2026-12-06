@@ -9,7 +9,11 @@ import { siteBase } from "@/lib/site";
 
 const schema = z.object({
   kind: z.enum(["pack", "plan"]),
-  itemId: z.string(),
+  // Bounded (pass 79): the value is concatenated into the @unique
+  // Order.idempotencyKey, so an unbounded string let a 16 KB body mint 16 KB
+  // unique keys (row/index bloat at the route's 10/min). Catalog ids are a few
+  // characters; 64 leaves room and rejects the rest before any database work.
+  itemId: z.string().max(64),
 });
 
 export async function POST(req: Request) {
