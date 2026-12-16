@@ -57,6 +57,14 @@ import { join } from "node:path";
  *  13 yet, so the fix is a SCOPED override — a global one would re-resolve the
  *  test/ESLint toolchains' glob too. glob 14's manifest requires
  *  minimatch ^11.0.2, so patching the parent patches both.
+ *
+ * 2026-12-17 — semver 6.0.0 - 6.3.1 || 7.0.0 - 7.8.5, GHSA-rfgr-cjwv-66j6
+ * (ReDoS in range parsing). Reached twice through @babel/core (the Sentry
+ * bundler plugin's build-time half) and once through sharp. Both majors are
+ * transitive with no override; `npm audit fix` moves them to 6.3.2 / 7.8.6 and
+ * the lockfile holds them. The test below re-reads every packed copy so a
+ * later re-pin or a hand-edited lockfile cannot quietly drop back into the
+ * advisory range.
  */
 const FLOORS: Record<string, string> = {
   next: "16.4.1",
@@ -192,6 +200,26 @@ describe("dependency floors for published advisories", () => {
         `${name} has no ${scope ? `${scope}-scoped ` : ""}overrides entry, so a fresh resolve need not stay patched`,
       ).toBeTruthy();
       expect(compare(override as string, floor), `${name} override "${override}" < ${floor}`).toBeGreaterThanOrEqual(0);
+    }
+  });
+
+  it("keeps every packed semver copy at its patched release", () => {
+    // No direct dependency, no override to read: the patched copies are held by
+    // the lockfile itself, and the two majors are needed by different parents
+    // (@babel/core nests 6.x, sharp uses 7.x). A future toolchain could drop one
+    // line entirely — that is fine; a line that exists must be patched.
+    const floors: Record<string, string> = { "6": "6.3.2", "7": "7.8.6" };
+    const lock = readJson<{ packages?: Record<string, { version?: string }> }>(
+      join(root, "package-lock.json"),
+    );
+    const copies = Object.entries(lock.packages ?? {})
+      .filter(([path]) => path === "node_modules/semver" || path.endsWith("/node_modules/semver"))
+      .map(([, manifest]) => manifest.version ?? "");
+    expect(copies.length, "no semver copy found in package-lock.json").toBeGreaterThan(0);
+    for (const version of copies) {
+      const floor = floors[version.split(".")[0]];
+      if (!floor) continue;
+      expect(compare(version, floor), `semver@${version} < ${floor}`).toBeGreaterThanOrEqual(0);
     }
   });
 });
