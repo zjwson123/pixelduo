@@ -2,8 +2,12 @@ import { describe, expect, it } from "vitest";
 import { fetchPublicBuffer } from "../lib/store";
 
 // SSRF guard for provider-returned URLs. The internal-address cases need no
-// network (string/literal short-circuits); the port case needs one public
-// DNS resolution, which CI (an online runner) provides.
+// network (string/literal short-circuits). The port case also pins a literal
+// public address: with a public HOSTNAME the guard resolves it through the
+// deployment's resolver first, and a filtering/fake-IP resolver (198.18.0.0/15,
+// the bench range a transparent proxy hands out) is correctly classified as
+// internal — that would test the resolver, not the port rule. The port is
+// refused before any socket opens, so the literal needs no route.
 describe("fetchPublicBuffer guard", () => {
   it("blocks internal hostnames before any connection", async () => {
     await expect(fetchPublicBuffer("http://localhost:9/x", { timeoutMs: 1000, maxBytes: 10 })).rejects.toThrow(
@@ -23,10 +27,10 @@ describe("fetchPublicBuffer guard", () => {
 
   it("blocks non-web ports on public hosts (no port probing)", async () => {
     await expect(
-      fetchPublicBuffer("http://example.com:6379/x", { timeoutMs: 3000, maxBytes: 10 }),
+      fetchPublicBuffer("http://93.184.216.34:6379/x", { timeoutMs: 3000, maxBytes: 10 }),
     ).rejects.toThrow("blocked-port");
     await expect(
-      fetchPublicBuffer("https://example.com:8080/x", { timeoutMs: 3000, maxBytes: 10 }),
+      fetchPublicBuffer("https://93.184.216.34:8080/x", { timeoutMs: 3000, maxBytes: 10 }),
     ).rejects.toThrow("blocked-port");
   });
 
