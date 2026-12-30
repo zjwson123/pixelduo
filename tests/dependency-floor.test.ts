@@ -65,6 +65,13 @@ import { join } from "node:path";
  * the lockfile holds them. The test below re-reads every packed copy so a
  * later re-pin or a hand-edited lockfile cannot quietly drop back into the
  * advisory range.
+ *
+ * 2026-12-31 — minimatch 11.0.0 - 11.0.24, GHSA-p9q2-3w37-w9wr (superlinear
+ * compile-time CPU DoS in mergeRows via repeated #mergeKeys recomputation).
+ * Reached through @sentry/bundler-plugins → glob; `npm audit fix` moves it
+ * and its own transitive pair (brace-expansion, @isaacs/nonrecursive-glob-match)
+ * to 11.0.31 / 5.1.6 / 1.1.14. The lockfile holds the patched copy; the test
+ * below re-reads it so a re-pin cannot drop back below 11.0.25.
  */
 const FLOORS: Record<string, string> = {
   next: "16.4.1",
@@ -220,6 +227,24 @@ describe("dependency floors for published advisories", () => {
       const floor = floors[version.split(".")[0]];
       if (!floor) continue;
       expect(compare(version, floor), `semver@${version} < ${floor}`).toBeGreaterThanOrEqual(0);
+    }
+  });
+
+  it("keeps the packed minimatch copy at its patched release", () => {
+    // GHSA-p9q2-3w37-w9wr: 11.0.0 - 11.0.24, patched in 11.0.25. A single
+    // copy rides under @sentry/bundler-plugins → glob; no override pins it, so
+    // the lockfile is the floor's only home. Other majors (a future dev
+    // toolchain) are out of this advisory's range.
+    const lock = readJson<{ packages?: Record<string, { version?: string }> }>(
+      join(root, "package-lock.json"),
+    );
+    const copies = Object.entries(lock.packages ?? {})
+      .filter(([path]) => path === "node_modules/minimatch" || path.endsWith("/node_modules/minimatch"))
+      .map(([, manifest]) => manifest.version ?? "");
+    expect(copies.length, "no minimatch copy found in package-lock.json").toBeGreaterThan(0);
+    for (const version of copies) {
+      if (!version.startsWith("11.")) continue;
+      expect(compare(version, "11.0.25"), `minimatch@${version} < 11.0.25`).toBeGreaterThanOrEqual(0);
     }
   });
 });
